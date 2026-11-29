@@ -9,7 +9,8 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:integration": "vitest run --config vitest.integration.config.ts"
+    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "seed": "node --env-file-if-exists=.env.local db/seed/seed.mts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.7.0",
