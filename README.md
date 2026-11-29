@@ -93,7 +93,42 @@ All writes require same-origin CSRF validation and a UUID `Idempotency-Key`.
 Day updates lock the van-day row and commit their operation receipt atomically.
 The read endpoints are private and non-cacheable.
 
+## Seeding development data
+
+`npm run seed` fills a development or demo database with synthetic data: a
+supervisor, a driver, the customer Cedar Market (zero opening balance), the
+product Bottle at $1.00, and one `PREPARING` van day (`VAN-01`, today's date in
+Asia/Beirut) assigned to the driver. This is the starting state of the primary
+acceptance test in the TDD (section 8.3).
+
+1. Apply both migrations first (see Authentication setup above).
+2. Add these to `.env.local`:
+   - `MIGRATION_DATABASE_URL`: an elevated connection string. The runtime
+     `DATABASE_URL` role cannot insert staff profiles, so it will not work.
+   - `NEXT_PUBLIC_SUPABASE_URL`: the same project URL the app uses.
+   - `SUPABASE_SERVICE_ROLE_KEY`: from the Supabase dashboard. Only the seed
+     script uses it, to create the two Auth users. It bypasses row-level
+     security, so keep it in `.env.local` (git-ignored) and never in the app's
+     runtime environment.
+3. Run `npm run seed`. The passwords for newly created accounts are printed
+   once, or set `SEED_STAFF_PASSWORD` to choose your own.
+
+To also assign Cedar Market as visit 1, load 100 bottles and open the day, so
+`/driver/visits` and `/driver/stock` show data right away, run:
+
+```bash
+npm run seed -- --open-day
+```
+
+The script is additive and safe to re-run: it reuses records that already
+exist, never deletes or overwrites business data, and leaves existing account
+passwords unchanged. It refuses to run when `NODE_ENV=production`. Only point it
+at development or demo Supabase projects. The seed accounts use `example.com`
+addresses; override them with `SEED_SUPERVISOR_EMAIL` and `SEED_DRIVER_EMAIL`,
+and use `SEED_VAN_CODE` to pick another van (for example after closing the day).
+
 ## Money and payments
+
 
 Exact currency arithmetic, invoice validation, and payment service logic are
 implemented in `src/lib/money` and `src/lib/payments`. The accompanying
