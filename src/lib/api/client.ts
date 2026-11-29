@@ -68,6 +68,7 @@ export class ApiClientError extends Error {
     message: string,
     readonly status: number,
     readonly code: string,
+    readonly uncertain = false,
   ) {
     super(message);
     this.name = "ApiClientError";

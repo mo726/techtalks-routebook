@@ -43,11 +43,8 @@ The project uses the Next.js App Router, TypeScript, and Tailwind CSS 4.
 
 The driver workspace includes assigned visits at `/driver/visits` and current
 van stock at `/driver/stock` for drivers with an open van day. These pages read
-only data for the signed-in driver. Other navigation destinations are not
-implemented yet.
-
-A supervisor van-load demo is available at `/supervisor/van-load`. It uses
-mock data, does not persist changes, and is not connected to the database.
+only data for the signed-in driver. Supervisors prepare van days at
+`/supervisor/van-days`; the older `/supervisor/van-load` path redirects there.
 
 ## Shared UI components
 
