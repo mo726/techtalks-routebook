@@ -131,6 +131,35 @@ Exact currency arithmetic, invoice validation, and payment service logic are
 implemented in `src/lib/money` and `src/lib/payments`. The accompanying
 README files describe their supported operations and constraints.
 
+### Customer balance and account API
+
+Both endpoints return `{ success: true, data }` with exact decimal-string cents
+and send `Cache-Control: private, no-store`.
+
+| Endpoint | Fields in `data` |
+| --- | --- |
+| `GET /api/customers/{id}/balance` | `signedBalanceCents`, `invoiceOutstandingTotalCents`, `excessPendingReviewTotalCents`, `reviewRequired`, `balanceLabel` |
+| `GET /api/customers/{id}/account` | All balance fields, plus `openingBalanceCents`, `invoices`, `payments`, `nextInvoiceCursor`, and `nextPaymentCursor` |
+
+With a negative signed balance, `balanceLabel` is `excess pending review`. For
+other balances it is `null`. `reviewRequired` indicates excess on any invoice,
+including when the signed account balance is positive.
+
+- An invoice has `id`, `invoiceNumber` (such as `RB-000001`), `createdAt`,
+  `totalCents`, `paidCents`, `balanceCents`, `outstandingCents`,
+  `excessPaymentCents`, and `reviewRequired`.
+- A payment has `id`, `invoiceId`, `invoiceNumber`, `receivedAt`, and
+  `amountCents`. Dates are UTC ISO 8601 strings.
+- The account accepts `invoiceCursor` and `invoiceLimit` for invoices, and
+  `paymentCursor` and `paymentLimit` for payments. Each list defaults to 25
+  rows, accepts up to 100, and sorts newest first with descending ID as the
+  tie-breaker. Use the matching next cursor to advance a list. A `null` cursor
+  means that list is exhausted. Balance totals cover the full customer history.
+- Supervisors receive `openingBalanceSource`, `openingBalanceVerifiedBy` (a
+  staff UUID), and `openingBalanceVerifiedAt` in the account. These values are
+  `null` for unverified opening balances. Driver responses omit these fields.
+  Drivers have access while the customer is assigned to their current OPEN day.
+
 Useful checks:
 
 ```bash

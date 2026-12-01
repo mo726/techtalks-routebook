@@ -53,15 +53,15 @@ export function parseListOptions(searchParams: URLSearchParams): ListOptions {
 
   return {
     limit,
-    cursor: query.data.cursor ? decodeCursor(query.data.cursor) : null,
+    cursor: query.data.cursor ? decodeCursor(query.data.cursor, cursorSchema) : null,
   };
 }
 
-export function encodeCursor(cursor: ListCursor): string {
+export function encodeCursor(cursor: object): string {
   return Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
 }
 
-function decodeCursor(value: string): ListCursor {
+export function decodeCursor<T>(value: string, schema: z.ZodType<T>): T {
   try {
     if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new Error("Invalid cursor encoding.");
     const decoded = Buffer.from(value, "base64url").toString("utf8");
@@ -69,7 +69,7 @@ function decodeCursor(value: string): ListCursor {
       throw new Error("Invalid cursor encoding.");
     }
     const parsedJson: unknown = JSON.parse(decoded);
-    const parsed = cursorSchema.safeParse(parsedJson);
+    const parsed = schema.safeParse(parsedJson);
     if (!parsed.success) throw new Error("Invalid cursor data.");
     return parsed.data;
   } catch {
