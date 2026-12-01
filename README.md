@@ -31,8 +31,7 @@ The project uses the Next.js App Router, TypeScript, and Tailwind CSS 4.
    node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
    ```
 
-3. Apply `db/migrations/0001_staff_profiles.sql`, then
-   `db/migrations/0002_routebook_core.sql`, to the Supabase database in order.
+3. Apply the SQL files in `db/migrations/` to the Supabase database in numeric order.
    The second migration adds the customer, product, van-day, sales, payment,
    reconciliation, and idempotency schema with constraints and indexes.
 4. An administrator creates staff users in Supabase Auth, then provisions each
@@ -98,7 +97,7 @@ product Bottle at $1.00, and one `PREPARING` van day (`VAN-01`, today's date in
 Asia/Beirut) assigned to the driver. This is the starting state of the primary
 acceptance test in the TDD (section 8.3).
 
-1. Apply both migrations first (see Authentication setup above).
+1. Apply the migrations first (see Authentication setup above).
 2. Add these to `.env.local`:
    - `MIGRATION_DATABASE_URL`: an elevated connection string. The runtime
      `DATABASE_URL` role cannot insert staff profiles, so it will not work.
@@ -159,6 +158,21 @@ including when the signed account balance is positive.
   staff UUID), and `openingBalanceVerifiedAt` in the account. These values are
   `null` for unverified opening balances. Driver responses omit these fields.
   Drivers have access while the customer is assigned to their current OPEN day.
+
+### Verify an opening balance
+
+Supervisors can call `POST /api/customers/{id}/opening-balance` with a UUID
+`Idempotency-Key`, the usual CSRF token, and this JSON body.
+
+```json
+{"amountCents":"3000","sourceReference":"Legacy ledger, page 12","verified":true}
+```
+
+The `201` response includes `amountCents`, `sourceReference`, `verifiedBy`,
+and `verifiedAt` in `data`. Use a record reference free of secrets. A repeat
+with the same key and input returns the original verification. A customer
+with a verified opening balance or any invoice returns `409 OPENING_BALANCE_LOCKED`
+for a new verification. Customers with zero debt can use the default.
 
 Useful checks:
 
