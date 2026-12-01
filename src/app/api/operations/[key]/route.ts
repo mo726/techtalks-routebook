@@ -21,7 +21,7 @@ export async function GET(
   _request: NextRequest,
   context: { params: Promise<{ key: string }> },
 ) {
-  const access = await requireStaff(["DRIVER"]);
+  const access = await requireStaff(["DRIVER", "SUPERVISOR"]);
 
   if (!access.ok) {
     return access.response;

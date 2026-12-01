@@ -146,7 +146,7 @@ export const closeDayInputSchema = z
     counts: z
       .array(
         z.strictObject({
-          productId: z.uuid(),
+          productId: z.uuid().transform((productId) => productId.toLowerCase()),
           countedQuantity: countedQuantitySchema,
         }),
       )
