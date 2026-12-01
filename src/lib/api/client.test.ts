@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ApiClientError,
+  getInvoiceDetails,
   createDriverSale,
   getDriverStock,
   getDriverVisits,
@@ -174,5 +175,128 @@ describe("getDriverVisits", () => {
         }),
       }),
     );
+  });
+});
+
+describe("getInvoiceDetails", () => {
+  const invoiceId = "55555555-5555-4555-8555-555555555555";
+
+  const payload = {
+    success: true,
+    data: {
+      invoice: {
+        id: invoiceId,
+        number: "12",
+        version: 2,
+        createdAt: "2026-11-22T10:00:00.000Z",
+      },
+      vanDay: {
+        id: "11111111-1111-4111-8111-111111111111",
+        vanCode: "VAN-01",
+        businessDate: "2026-11-22",
+        state: "OPEN",
+      },
+      visit: {
+        id: "22222222-2222-4222-8222-222222222222",
+        customerName: "Cedar Market",
+      },
+      lines: [
+        {
+          id: "66666666-6666-4666-8666-666666666666",
+          productName: "Water",
+          unit: "bottle",
+          quantity: 20,
+          unitPriceCents: "100",
+          lineTotalCents: "2000",
+        },
+      ],
+      payments: [
+        {
+          id: "77777777-7777-4777-8777-777777777777",
+          amountCents: "1500",
+          receivedAt: "2026-11-22T10:30:00.000Z",
+          receivedBy: "Driver",
+        },
+      ],
+      corrections: [],
+      totals: {
+        totalCents: "2000",
+        paidCents: "1500",
+        outstandingCents: "500",
+        excessPaymentCents: "0",
+        reviewRequired: false,
+      },
+    },
+  };
+
+  it("requests and validates invoice details", async () => {
+    const fetcher = vi.fn(async () => Response.json(payload));
+
+    await expect(
+      getInvoiceDetails(invoiceId, undefined, fetcher),
+    ).resolves.toEqual(payload);
+
+    expect(fetcher).toHaveBeenCalledWith(
+      `/api/invoices/${invoiceId}`,
+      expect.objectContaining({
+        method: "GET",
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+      }),
+    );
+  });
+
+  it("encodes the invoice ID in the request URL", async () => {
+    const fetcher = vi.fn(async () => Response.json(payload));
+
+    await getInvoiceDetails("invoice/id", undefined, fetcher);
+
+    expect(fetcher).toHaveBeenCalledWith(
+      "/api/invoices/invoice%2Fid",
+      expect.any(Object),
+    );
+  });
+
+  it("surfaces API errors", async () => {
+    const fetcher = vi.fn(async () =>
+      Response.json(
+        { error: { code: "NOT_FOUND" } },
+        { status: 404 },
+      ),
+    );
+
+    await expect(
+      getInvoiceDetails(invoiceId, undefined, fetcher),
+    ).rejects.toMatchObject({
+      status: 404,
+      code: "NOT_FOUND",
+    });
+  });
+
+  it("rejects malformed invoice details", async () => {
+    const fetcher = vi.fn(async () =>
+      Response.json({ success: true, data: { invoice: {} } }),
+    );
+
+    await expect(
+      getInvoiceDetails(invoiceId, undefined, fetcher),
+    ).rejects.toMatchObject({
+      status: 502,
+      code: "INVALID_RESPONSE",
+    });
+  });
+
+  it("normalizes network errors", async () => {
+    const fetcher = vi.fn(async () => {
+      throw new Error("offline");
+    });
+
+    await expect(
+      getInvoiceDetails(invoiceId, undefined, fetcher),
+    ).rejects.toMatchObject({
+      status: 0,
+      code: "NETWORK_ERROR",
+    });
   });
 });
