@@ -49,6 +49,10 @@ describe("RouteBookShell", () => {
       "href",
       "/supervisor/customers",
     );
+    expect(within(navigation).getByRole("link", { name: "Products" })).toHaveAttribute(
+      "href",
+      "/supervisor/products",
+    );
     expect(within(navigation).getByRole("link", { name: "Van days" })).toBeInTheDocument();
     expect(within(navigation).getByRole("link", { name: "Reconciliation" })).toBeInTheDocument();
     expect(within(navigation).queryByRole("link", { name: "Assigned visits" })).not.toBeInTheDocument();
@@ -72,6 +76,7 @@ describe("RouteBookShell", () => {
     );
     expect(within(navigation).getByRole("link", { name: "Van stock" })).toBeInTheDocument();
     expect(within(navigation).queryByRole("link", { name: "Customers" })).not.toBeInTheDocument();
+    expect(within(navigation).queryByRole("link", { name: "Products" })).not.toBeInTheDocument();
   });
 
   it("supports opening and closing the responsive navigation", () => {

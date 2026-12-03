@@ -19,6 +19,7 @@ const navigationByRole: Record<StaffRole, NavigationItem[]> = {
   SUPERVISOR: [
     { label: "Overview", href: "/" },
     { label: "Customers", href: "/supervisor/customers" },
+    { label: "Products", href: "/supervisor/products" },
     { label: "Van days", href: "/supervisor/van-days" },
     { label: "Reconciliation", href: "/supervisor/reconciliation" },
   ],
