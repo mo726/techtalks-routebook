@@ -63,16 +63,27 @@ describe("GET /api/operations/{key}", () => {
   it("returns the original stored response and HTTP status", async () => {
     query.mockResolvedValue({
       rows: [{
+        method_route: "POST /api/invoices/invoice-id/payments",
         http_status: 201,
         response_body: savedBody,
+        created_at: new Date("2026-12-01T12:00:00.000Z"),
       }],
     });
 
     const response = await GET(makeRequest(), makeContext());
 
-    expect(response.status).toBe(201);
+    expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
-    await expect(response.json()).resolves.toEqual(savedBody);
+    await expect(response.json()).resolves.toEqual({
+      success: true,
+      data: {
+        requestKey,
+        methodRoute: "POST /api/invoices/invoice-id/payments",
+        originalStatus: 201,
+        originalResponse: savedBody,
+        createdAt: "2026-12-01T12:00:00.000Z",
+      },
+    });
 
     expect(requireStaff).toHaveBeenCalledWith(["DRIVER", "SUPERVISOR"]);
     expect(query).toHaveBeenCalledWith(
@@ -89,7 +100,12 @@ describe("GET /api/operations/{key}", () => {
       profile: supervisor,
     });
     query.mockResolvedValue({
-      rows: [{ http_status: 200, response_body: savedBody }],
+      rows: [{
+        method_route: "POST /api/invoices/invoice-id/payments",
+        http_status: 200,
+        response_body: savedBody,
+        created_at: new Date("2026-12-01T12:00:00.000Z"),
+      }],
     });
 
     const response = await GET(makeRequest(), makeContext());

@@ -45,10 +45,12 @@ export async function GET(
 
   try {
     const result = await getPool().query<{
+      method_route: string;
       http_status: number | null;
       response_body: unknown;
+      created_at: Date;
     }>(
-      `SELECT http_status, response_body
+      `SELECT method_route, http_status, response_body, created_at
          FROM routebook.operations
         WHERE actor_id = $1
           AND request_key = $2
@@ -74,10 +76,22 @@ export async function GET(
       );
     }
 
-    return NextResponse.json(operation.response_body, {
-      status: operation.http_status,
-      headers: noStore,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        data: {
+          requestKey: key,
+          methodRoute: operation.method_route,
+          originalStatus: operation.http_status,
+          originalResponse: operation.response_body,
+          createdAt: operation.created_at,
+        },
+      },
+      {
+        status: 200,
+        headers: noStore,
+      },
+    );
   } catch {
     return errorResponse(
       500,
