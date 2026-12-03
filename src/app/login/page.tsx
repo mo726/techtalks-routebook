@@ -1,6 +1,23 @@
+import type { Metadata } from "next";
 import { SignInForm } from "./sign-in-form";
 
-export default function LoginPage() {
+export const metadata: Metadata = {
+  title: "Sign in | RouteBook",
+};
+
+type LoginPageProps = {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+};
+
+function noticeFrom(value: string | string[] | undefined) {
+  if (value === "signed-out") return "signed-out" as const;
+  if (value === "session-expired") return "session-expired" as const;
+  return null;
+}
+
+export default async function LoginPage({ searchParams }: LoginPageProps) {
+  const { notice } = await searchParams;
+
   return (
     <main className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-12">
       <section className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
@@ -18,7 +35,7 @@ export default function LoginPage() {
         <p className="mt-2 text-sm leading-6 text-slate-600">
           Use the account provided by your RouteBook administrator.
         </p>
-        <SignInForm />
+        <SignInForm notice={noticeFrom(notice)} />
       </section>
     </main>
   );

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { Button } from "@/components/ui";
 
 export function SignOutButton() {
   const router = useRouter();
@@ -9,26 +10,38 @@ export function SignOutButton() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   async function signOut() {
+    if (isSigningOut) return;
     setIsSigningOut(true);
     setErrorMessage(null);
 
     try {
       const csrfResponse = await fetch("/api/csrf", { cache: "no-store" });
-      const csrfPayload = (await csrfResponse.json()) as { token?: string };
-      if (!csrfResponse.ok || !csrfPayload.token) {
+      const csrfPayload = (await csrfResponse
+        .json()
+        .catch(() => ({}))) as { token?: unknown };
+      if (!csrfResponse.ok || typeof csrfPayload.token !== "string") {
         throw new Error("Unable to prepare secure sign-out.");
       }
 
       const response = await fetch("/api/auth/sign-out", {
         method: "POST",
+        cache: "no-store",
         headers: { "X-CSRF-Token": csrfPayload.token },
       });
 
+      if (response.status === 401) {
+        // The session already ended elsewhere; treat it as signed out.
+        router.replace("/login?notice=session-expired");
+        router.refresh();
+        return;
+      }
       if (!response.ok) {
-        throw new Error("Sign-out failed. Please try again.");
+        throw new Error("Sign-out failed.");
       }
 
-      router.replace("/login");
+      // Replace history and refresh so cached pages for this user are not reused.
+      router.replace("/login?notice=signed-out");
+      router.refresh();
     } catch {
       setErrorMessage("Sign-out failed. Please try again.");
       setIsSigningOut(false);
@@ -42,14 +55,9 @@ export function SignOutButton() {
           {errorMessage}
         </span>
       ) : null}
-      <button
-        className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:opacity-60"
-        disabled={isSigningOut}
-        onClick={signOut}
-        type="button"
-      >
+      <Button loading={isSigningOut} onClick={signOut} size="sm" variant="secondary">
         {isSigningOut ? "Signing out..." : "Sign out"}
-      </button>
+      </Button>
     </div>
   );
 }
