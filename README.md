@@ -31,8 +31,7 @@ The project uses the Next.js App Router, TypeScript, and Tailwind CSS 4.
    node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
    ```
 
-3. Apply `db/migrations/0001_staff_profiles.sql`, then
-   `db/migrations/0002_routebook_core.sql`, to the Supabase database in order.
+3. Apply the SQL files in `db/migrations` to the Supabase database in numeric order.
    The second migration adds the customer, product, van-day, sales, payment,
    reconciliation, and idempotency schema with constraints and indexes.
 4. An administrator creates staff users in Supabase Auth, then provisions each
@@ -98,7 +97,7 @@ product Bottle at $1.00, and one `PREPARING` van day (`VAN-01`, today's date in
 Asia/Beirut) assigned to the driver. This is the starting state of the primary
 acceptance test in the TDD (section 8.3).
 
-1. Apply both migrations first (see Authentication setup above).
+1. Apply the migrations first (see Authentication setup above).
 2. Add these to `.env.local`:
    - `MIGRATION_DATABASE_URL`: an elevated connection string. The runtime
      `DATABASE_URL` role cannot insert staff profiles, so it will not work.
@@ -130,6 +129,22 @@ and use `SEED_VAN_CODE` to pick another van (for example after closing the day).
 Exact currency arithmetic, invoice validation, and payment service logic are
 implemented in `src/lib/money` and `src/lib/payments`. The accompanying
 README files describe their supported operations and constraints.
+
+Supervisors can use two endpoints for R5 closing.
+
+- `GET /api/van-days/{id}/reconciliation` — supervisor preview or saved
+  snapshot, read from one REPEATABLE READ transaction.
+- `POST /api/van-days/{id}/close` — supervisor close with an
+  `Idempotency-Key`, day lock, revision check, saved counts and signed
+  differences.
+
+Expected stock uses current invoice line quantities. Expected cash uses payments
+on that day's invoices. The preview shows account balances across days, including
+opening debt and excess payments awaiting review. Close records the counted and
+expected figures alongside the signed differences.
+
+The [PostgreSQL integration suite](tests/integration/README.md) covers closing,
+including T-09 and T-10.
 
 Useful checks:
 

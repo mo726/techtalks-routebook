@@ -138,7 +138,10 @@ const successBody: OperationSuccessBody = {
 
 function makeOperation(
   pool: Pick<Pool, "connect">,
-  overrides: Partial<Extract<Parameters<typeof runVanDayOperation>[0], { vanDayId: string }>> = {},
+  overrides: Partial<Omit<
+    Extract<Parameters<typeof runVanDayOperation>[0], { vanDayId: string }>,
+    "lockDayBeforeReceipt"
+  >> = {},
 ) {
   return {
     actorId: "staff-1",
@@ -156,6 +159,16 @@ function makeOperation(
 describe("runVanDayOperation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("locks the day before reserving the receipt when requested", async () => {
+    const database = createDatabase();
+    await runVanDayOperation({ ...makeOperation(database.pool), lockDayBeforeReceipt: true });
+
+    const dayLock = database.statements.findIndex((sql) => sql.includes("FROM routebook.van_days"));
+    const receipt = database.statements.findIndex((sql) => sql.includes("INSERT INTO routebook.operations"));
+    expect(dayLock).toBeGreaterThanOrEqual(0);
+    expect(receipt).toBeGreaterThan(dayLock);
   });
 
   it("locks the day and commits the business result with its receipt", async () => {
