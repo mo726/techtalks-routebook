@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Alert, Button, Input } from "@/components/ui";
 import { createProduct } from "@/lib/api/catalog";
 import { formatCentsAsDollars, parseDollarsToCents } from "@/lib/money/dollars";
@@ -11,7 +11,9 @@ import {
   PageHeader,
   catalogErrorMessage,
   characterCount,
+  focusFirstInvalid,
   linkButtonClasses,
+  useFocusAfterRender,
   useIdempotencyKey,
 } from "../../catalog-shared";
 
@@ -52,6 +54,9 @@ export function validateProduct(values: Record<Field, string>): {
 export function ProductForm() {
   const router = useRouter();
   const keyFor = useIdempotencyKey();
+  const focusAfterRender = useFocusAfterRender();
+  const formRef = useRef<HTMLFormElement>(null);
+  const submitRef = useRef<HTMLButtonElement>(null);
   const [values, setValues] = useState<Record<Field, string>>({ name: "", unit: "", price: "" });
   const [errors, setErrors] = useState<FieldErrors>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -69,7 +74,10 @@ export function ProductForm() {
 
     const { errors: validation, priceCents } = validateProduct(values);
     setErrors(validation);
-    if (Object.keys(validation).length > 0 || priceCents === null) return;
+    if (Object.keys(validation).length > 0 || priceCents === null) {
+      focusAfterRender(() => focusFirstInvalid(formRef.current));
+      return;
+    }
 
     const body = { name: values.name.trim(), unit: values.unit.trim(), priceCents };
     setIsSaving(true);
@@ -80,6 +88,8 @@ export function ProductForm() {
     } catch (error) {
       setSubmitError(catalogErrorMessage(error, "The product could not be created. Try again."));
       setIsSaving(false);
+      // The submit button was disabled while saving; give keyboard focus back.
+      focusAfterRender(() => submitRef.current?.focus());
     }
   }
 
@@ -95,6 +105,7 @@ export function ProductForm() {
         className="max-w-xl space-y-5 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
         noValidate
         onSubmit={handleSubmit}
+        ref={formRef}
       >
         <Input
           error={errors.name}
@@ -131,7 +142,7 @@ export function ProductForm() {
           <Link className={linkButtonClasses.secondary} href="/supervisor/products">
             Cancel
           </Link>
-          <Button loading={isSaving} type="submit">
+          <Button loading={isSaving} ref={submitRef} type="submit">
             {isSaving ? "Saving..." : "Create product"}
           </Button>
         </div>

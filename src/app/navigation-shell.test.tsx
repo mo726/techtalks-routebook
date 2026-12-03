@@ -101,4 +101,31 @@ describe("RouteBookShell", () => {
       "false",
     );
   });
+
+  it("closes the mobile menu with Escape and returns focus to the menu button", () => {
+    render(
+      <RouteBookShell role="DRIVER">
+        <p>Workspace content</p>
+      </RouteBookShell>,
+    );
+
+    const menuButton = screen.getByRole("button", { name: "Open navigation menu" });
+    fireEvent.click(menuButton);
+    expect(menuButton).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    expect(menuButton).toHaveAttribute("aria-expanded", "false");
+    expect(menuButton).toHaveFocus();
+  });
+
+  it("lets the skip link move focus to the main content", () => {
+    render(
+      <RouteBookShell role="DRIVER">
+        <p>Workspace content</p>
+      </RouteBookShell>,
+    );
+
+    expect(screen.getByRole("main")).toHaveAttribute("tabindex", "-1");
+  });
 });

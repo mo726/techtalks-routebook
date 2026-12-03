@@ -92,6 +92,7 @@ describe("ProductForm", () => {
     expect(screen.getByLabelText("Price per unit ($)")).toHaveAccessibleDescription(
       /up to two decimals/,
     );
+    await waitFor(() => expect(screen.getByLabelText("Price per unit ($)")).toHaveFocus());
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

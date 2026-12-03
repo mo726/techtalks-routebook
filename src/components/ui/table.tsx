@@ -18,7 +18,13 @@ export function Table({
   ...props
 }: TableProps) {
   return (
-    <div className={`overflow-x-auto ${containerClassName}`}>
+    <div
+      aria-label={typeof caption === "string" ? caption : undefined}
+      className={`overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${containerClassName}`}
+      role={typeof caption === "string" ? "region" : undefined}
+      // Lets keyboard users scroll wide tables on small screens.
+      tabIndex={0}
+    >
       <table
         {...props}
         className={`w-full border-collapse text-left text-sm ${className}`}

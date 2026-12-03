@@ -596,7 +596,7 @@ export function DriverVisitsClient() {
 
         {vanDay ? (
           <p className="mt-3 text-sm text-slate-600">
-            {vanDay.vanCode} Â·{" "}
+            {vanDay.vanCode} ·{" "}
             <time dateTime={vanDay.businessDate}>
               {vanDay.businessDate}
             </time>
