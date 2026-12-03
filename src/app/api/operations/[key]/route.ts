@@ -1,5 +1,4 @@
-
-import { NextResponse, type NextRequest } from "next/server";
+﻿import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { requireStaff } from "@/lib/auth/require-staff";
 import { getPool } from "@/lib/db/pool";
@@ -10,9 +9,16 @@ const noStore = {
   "Cache-Control": "private, no-store",
 };
 
-function errorResponse(status: number, code: string) {
+function errorResponse(status: number, code: string, message: string) {
   return NextResponse.json(
-    { error: { code } },
+    {
+      success: false,
+      error: {
+        code,
+        message,
+        retryable: status === 503,
+      },
+    },
     { status, headers: noStore },
   );
 }
@@ -21,7 +27,7 @@ export async function GET(
   _request: NextRequest,
   context: { params: Promise<{ key: string }> },
 ) {
-  const access = await requireStaff(["DRIVER"]);
+  const access = await requireStaff(["DRIVER", "SUPERVISOR"]);
 
   if (!access.ok) {
     return access.response;
@@ -30,7 +36,11 @@ export async function GET(
   const { key } = await context.params;
 
   if (!z.string().uuid().safeParse(key).success) {
-    return errorResponse(404, "OPERATION_NOT_FOUND");
+    return errorResponse(
+      422,
+      "INVALID_REQUEST",
+      "Operation key must be a valid UUID.",
+    );
   }
 
   try {
@@ -51,11 +61,19 @@ export async function GET(
     const operation = result.rows[0];
 
     if (!operation) {
-      return errorResponse(404, "OPERATION_NOT_FOUND");
+      return errorResponse(
+        404,
+        "OPERATION_NOT_FOUND",
+        "Operation receipt was not found.",
+      );
     }
 
     if (operation.http_status === null || operation.response_body === null) {
-      return errorResponse(409, "OPERATION_NOT_FINALIZED");
+      return errorResponse(
+        409,
+        "OPERATION_NOT_FINALIZED",
+        "Operation receipt is not finalized.",
+      );
     }
 
     return NextResponse.json(
@@ -75,6 +93,10 @@ export async function GET(
       },
     );
   } catch {
-    return errorResponse(500, "INTERNAL_ERROR");
+    return errorResponse(
+      500,
+      "INTERNAL_ERROR",
+      "The operation receipt could not be retrieved.",
+    );
   }
 }

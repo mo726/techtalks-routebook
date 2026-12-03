@@ -475,7 +475,7 @@ describe.sequential("P-21 supervisor van-day PostgreSQL workflow", () => {
     const stock = await readBody<{ data: { vanDay: { id: string; state: string } | null; stock: Array<{ product: { id: string }; openingQuantity: number; availableQuantity: number }> } }>(stockResponse);
     expect(stock.data.vanDay).toMatchObject({ id: dayId, state: "OPEN" });
     expect(stock.data.stock).toEqual([
-      { product: { id: activeProductId, name: `${fixtures.prefix} P21 Active Product`, unit: "case" }, openingQuantity: 8, availableQuantity: 8 },
+      { product: { id: activeProductId, name: `${fixtures.prefix} P21 Active Product`, unit: "case", unitPriceCents: 125 }, openingQuantity: 8, availableQuantity: 8 },
     ]);
 
     setIntegrationActor(fixtures.driverA);
