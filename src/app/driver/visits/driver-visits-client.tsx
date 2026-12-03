@@ -1,6 +1,8 @@
 
 "use client";
 
+import Link from "next/link";
+
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 
 import {
@@ -625,6 +627,7 @@ export function DriverVisitsClient() {
           {visits.map((visit) => (
             <li
               className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+              id={`visit-${visit.id}`}
               key={visit.id}
             >
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -653,6 +656,16 @@ export function DriverVisitsClient() {
                 )}
               </div>
 
+              {visit.invoice && (
+                <div className="mt-4">
+                  <Link
+                    href={`/driver/invoices/${visit.invoice.id}`}
+                    className="inline-flex min-h-10 items-center rounded-lg border border-blue-200 px-4 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+                  >
+                    View invoice details
+                  </Link>
+                </div>
+              )}
               {visit.invoice && (
                 <PaymentForm
                   invoice={visit.invoice}

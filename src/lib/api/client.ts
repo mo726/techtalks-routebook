@@ -10,6 +10,10 @@ import {
   driverStockResponseSchema,
   type DriverStockResponse,
 } from "./contracts/driver-stock";
+import {
+  invoiceDetailsResponseSchema,
+  type InvoiceDetailsResponse,
+} from "./contracts/invoice-details";
 
 type ApiErrorPayload = {
   error?: {
@@ -451,6 +455,60 @@ export async function getOperationReceipt(
   if (!parsed.success) {
     throw new ApiClientError(
       "The operation receipt is invalid.",
+      502,
+      "INVALID_RESPONSE",
+    );
+  }
+
+  return parsed.data;
+}
+
+
+export async function getInvoiceDetails(
+  invoiceId: string,
+  signal?: AbortSignal,
+  fetcher: typeof fetch = fetch,
+): Promise<InvoiceDetailsResponse> {
+  let response: Response;
+
+  try {
+    response = await fetcher(
+      `/api/invoices/${encodeURIComponent(invoiceId)}`,
+      {
+        method: "GET",
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+        signal,
+      },
+    );
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw error;
+    }
+
+    throw new ApiClientError(
+      "The invoice details service could not be reached.",
+      0,
+      "NETWORK_ERROR",
+    );
+  }
+
+  const payload = await readJson(response);
+
+  if (!response.ok) {
+    throw getApiError(
+      payload,
+      response.status,
+      "Invoice details could not be loaded.",
+    );
+  }
+
+  const parsed = invoiceDetailsResponseSchema.safeParse(payload);
+
+  if (!parsed.success) {
+    throw new ApiClientError(
+      "The invoice service returned an invalid response.",
       502,
       "INVALID_RESPONSE",
     );

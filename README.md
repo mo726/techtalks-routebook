@@ -31,9 +31,10 @@ The project uses the Next.js App Router, TypeScript, and Tailwind CSS 4.
    node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
    ```
 
-3. Apply the SQL files in `db/migrations/` to the Supabase database in numeric order.
-   The second migration adds the customer, product, van-day, sales, payment,
-   reconciliation, and idempotency schema with constraints and indexes.
+3. Apply the SQL files in `db/migrations` to the Supabase database in numeric order.
+   The migrations add the customer, product, van-day, sales, payment,
+   reconciliation, opening-balance verification, and idempotency schema with
+   constraints and indexes.
 4. An administrator creates staff users in Supabase Auth, then provisions each
    user in `routebook.staff_profiles` with the Auth user UUID, display name,
    and either `DRIVER` or `SUPERVISOR` role. There is no public registration
@@ -173,6 +174,24 @@ and `verifiedAt` in `data`. Use a record reference free of secrets. A repeat
 with the same key and input returns the original verification. A customer
 with a verified opening balance or any invoice returns `409 OPENING_BALANCE_LOCKED`
 for a new verification. Customers with zero debt can use the default.
+
+### Van-day reconciliation and closing
+
+Supervisors can use two endpoints for R5 closing.
+
+- `GET /api/van-days/{id}/reconciliation` — supervisor preview or saved
+  snapshot, read from one REPEATABLE READ transaction.
+- `POST /api/van-days/{id}/close` — supervisor close with an
+  `Idempotency-Key`, day lock, revision check, saved counts and signed
+  differences.
+
+Expected stock uses current invoice line quantities. Expected cash uses payments
+on that day's invoices. The preview shows account balances across days, including
+opening debt and excess payments awaiting review. Close records the counted and
+expected figures alongside the signed differences.
+
+The [PostgreSQL integration suite](tests/integration/README.md) covers closing,
+including T-09 and T-10.
 
 Useful checks:
 

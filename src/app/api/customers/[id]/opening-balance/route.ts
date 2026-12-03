@@ -51,7 +51,11 @@ export async function POST(
       requestKey: key,
       methodRoute: "POST /api/customers/{id}/opening-balance",
       resourceId: customerId,
-      requestBody: parsed.data,
+      requestBody: {
+        amountCents: amountCents.toString(),
+        sourceReference,
+        verified: true,
+      },
       authorize: ({ client }) => recheckSupervisor(client, actorId),
       execute: async ({ client }) => {
         const { rows: [customer] } = await client.query<{ verified: boolean }>(
