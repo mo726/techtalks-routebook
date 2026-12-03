@@ -35,6 +35,13 @@ export function SignInForm({ notice = null }: SignInFormProps) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isReady, setIsReady] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [failedAttempts, setFailedAttempts] = useState(0);
+
+  useEffect(() => {
+    // The submit button is disabled while signing in, which drops keyboard
+    // focus. After a failure, put focus in the (cleared) password field.
+    if (failedAttempts > 0) document.getElementById("password")?.focus();
+  }, [failedAttempts]);
 
   useEffect(() => {
     let active = true;
@@ -103,7 +110,10 @@ export function SignInForm({ notice = null }: SignInFormProps) {
       setErrorMessage("Unable to reach RouteBook. Please try again.");
     } finally {
       // Keep the button disabled while navigating away after a successful sign-in.
-      if (!signedIn) setIsSubmitting(false);
+      if (!signedIn) {
+        setIsSubmitting(false);
+        setFailedAttempts((count) => count + 1);
+      }
     }
   }
 
@@ -138,7 +148,7 @@ export function SignInForm({ notice = null }: SignInFormProps) {
           type={showPassword ? "text" : "password"}
           value={password}
         />
-        <label className="inline-flex items-center gap-2 text-sm text-slate-600">
+        <label className="inline-flex min-h-7 cursor-pointer items-center gap-2 py-1 text-sm text-slate-600">
           <input
             checked={showPassword}
             className="size-4 rounded border-slate-300 accent-blue-700"

@@ -75,5 +75,6 @@ describe("SignOutButton", () => {
     );
     expect(router.replace).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Sign out" })).toBeEnabled();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Sign out" })).toHaveFocus());
   });
 });

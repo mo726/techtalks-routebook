@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui";
 
@@ -8,6 +8,12 @@ export function SignOutButton() {
   const router = useRouter();
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    // The button was disabled while signing out; give keyboard focus back.
+    if (errorMessage) containerRef.current?.querySelector("button")?.focus();
+  }, [errorMessage]);
 
   async function signOut() {
     if (isSigningOut) return;
@@ -49,7 +55,7 @@ export function SignOutButton() {
   }
 
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex items-center gap-3" ref={containerRef}>
       {errorMessage ? (
         <span aria-live="polite" className="text-xs text-red-700" role="alert">
           {errorMessage}
