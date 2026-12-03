@@ -85,11 +85,15 @@ export async function POST(request: NextRequest) {
       resource: {
         id: visitId,
         async resolveVanDayId(client, id) {
+          // Lock the customer before the day. Visit foreign-key checks can still take KEY SHARE.
           const visit = await client.query<{ day_id: string }>(
-            `SELECT day_id
-               FROM routebook.visits
-              WHERE id = $1`,
-            [id],
+            `SELECT visit.day_id
+               FROM routebook.visits AS visit
+               JOIN routebook.customers AS customer ON customer.id = visit.customer_id
+               JOIN routebook.van_days AS day ON day.id = visit.day_id
+              WHERE visit.id = $1 AND day.driver_id = $2
+              FOR NO KEY UPDATE OF customer`,
+            [id, access.profile.id],
           );
           if (!visit.rows[0]) {
             throw new SaleRequestError(404, "VISIT_NOT_FOUND", "The visit was not found.");
