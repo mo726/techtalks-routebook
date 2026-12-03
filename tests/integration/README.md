@@ -31,5 +31,5 @@ $env:TEST_ADMIN_DATABASE_URL = 'postgresql://<LOCAL-SUPERUSER>:<URL-ENCODED-PASS
 npm run test:integration
 ```
 
-The suite has not been run automatically. Run it only when explicitly approved and when both
-variables point to the prepared disposable local database.
+Apply every SQL file in `db/migrations` in numeric order to the disposable local database
+before running the suite.

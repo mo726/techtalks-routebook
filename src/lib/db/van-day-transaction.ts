@@ -92,9 +92,10 @@ type OperationContext = {
 };
 
 type VanDayTarget =
-  | { vanDayId: string; resource?: never }
+  | { vanDayId: string; resource?: never; lockDayBeforeReceipt?: true }
   | {
       vanDayId?: never;
+      lockDayBeforeReceipt?: never;
       resource: {
         id: string;
         resolveVanDayId: (client: PoolClient, resourceId: string) => Promise<string>;
@@ -324,6 +325,7 @@ export async function runVanDayOperation({
   actorId,
   vanDayId,
   resource,
+  lockDayBeforeReceipt,
   requestKey,
   methodRoute,
   requestBody,
@@ -358,6 +360,8 @@ export async function runVanDayOperation({
       transactionStarted = true;
       await client.query("SET LOCAL lock_timeout = '2s'");
       await client.query("SET LOCAL statement_timeout = '5s'");
+
+      const lockedDay = lockDayBeforeReceipt ? await lockVanDay(client, vanDayId) : undefined;
 
       const inserted = await client.query<{ id: string }>(
         `INSERT INTO routebook.operations
@@ -396,7 +400,7 @@ export async function runVanDayOperation({
       const dayId = resource
         ? await resource.resolveVanDayId(client, resource.id)
         : vanDayId;
-      const vanDay = await lockVanDay(client, dayId);
+      const vanDay = lockedDay ?? await lockVanDay(client, dayId);
       const context = { client, vanDay };
       await authorize({ ...context, replayed });
 

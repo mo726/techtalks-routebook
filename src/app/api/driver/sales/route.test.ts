@@ -43,11 +43,11 @@ describe("POST /api/driver/sales", () => {
     vi.mocked(requireStaff).mockResolvedValue({ ok: true, profile: driver });
   });
 
-  it("locks the visit's assigned open van day, writes a priced invoice, and records the day revision", async () => {
+  it("resolves the van day under a customer lock, writes a priced invoice, and records the day revision", async () => {
     const queries: string[] = [];
     const query = vi.fn(async (sql: string) => {
       queries.push(sql);
-      if (sql.includes("SELECT day_id")) return { rows: [{ day_id: "55555555-5555-4555-8555-555555555555" }], rowCount: 1 };
+      if (sql.includes("SELECT visit.day_id")) return { rows: [{ day_id: "55555555-5555-4555-8555-555555555555" }], rowCount: 1 };
       if (sql.includes("SELECT 1") && sql.includes("routebook.visits")) return { rows: [{}], rowCount: 1 };
       if (sql.includes("FROM routebook.invoices WHERE visit_id")) return { rows: [], rowCount: 0 };
       if (sql.includes("SELECT product.id")) {
@@ -61,9 +61,11 @@ describe("POST /api/driver/sales", () => {
 
     vi.mocked(runVanDayOperation).mockImplementation(async (options) => {
       const client = { query } as unknown as PoolClient;
+      if (!options.resource) throw new Error("A visit resource is required.");
+      const dayId = await options.resource.resolveVanDayId(client, options.resource.id);
       const context = {
         client,
-        vanDay: { id: "55555555-5555-4555-8555-555555555555", state: "OPEN" as const, revision: 1 },
+        vanDay: { id: dayId, state: "OPEN" as const, revision: 1 },
       };
       await options.authorize({ ...context, replayed: false });
       const outcome = await options.execute(context);
@@ -88,6 +90,7 @@ describe("POST /api/driver/sales", () => {
         requestBody: { productId, quantity: 3 },
       }),
     );
+    expect(queries[0]).toContain("FOR NO KEY UPDATE OF customer");
     expect(queries.some((sql) => sql.includes("UPDATE routebook.van_days SET revision = revision + 1"))).toBe(true);
   });
 
