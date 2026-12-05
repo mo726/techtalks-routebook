@@ -2,14 +2,46 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { Alert, Button, Input } from "@/components/ui";
 
-export function SignInForm() {
+const signInErrorMessages: Record<string, string> = {
+  INVALID_CREDENTIALS: "Email or password is incorrect.",
+  INVALID_CREDENTIALS_FORMAT: "Enter a valid email address and your password.",
+  STAFF_ACCESS_DENIED: "This account does not have active RouteBook staff access.",
+  AUTH_SERVICE_UNAVAILABLE:
+    "The sign-in service is temporarily unavailable. Please try again.",
+  INVALID_CSRF_TOKEN: "Your secure sign-in session expired. Please try again.",
+  INVALID_ORIGIN: "Sign-in must be submitted from the RouteBook site.",
+};
+
+async function readErrorCode(response: Response): Promise<string | null> {
+  try {
+    const payload = (await response.json()) as { error?: { code?: unknown } };
+    return typeof payload.error?.code === "string" ? payload.error.code : null;
+  } catch {
+    return null;
+  }
+}
+
+type SignInFormProps = {
+  notice?: "signed-out" | "session-expired" | null;
+};
+
+export function SignInForm({ notice = null }: SignInFormProps) {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isReady, setIsReady] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [failedAttempts, setFailedAttempts] = useState(0);
+
+  useEffect(() => {
+    // The submit button is disabled while signing in, which drops keyboard
+    // focus. After a failure, put focus in the (cleared) password field.
+    if (failedAttempts > 0) document.getElementById("password")?.focus();
+  }, [failedAttempts]);
 
   useEffect(() => {
     let active = true;
@@ -19,14 +51,13 @@ export function SignInForm() {
         const existingSession = await fetch("/api/me", { cache: "no-store" });
         if (existingSession.ok) {
           router.replace("/");
-        }
-        if (active) {
-          setIsReady(true);
+          return;
         }
       } catch {
-        if (active) {
-          setIsReady(true);
-        }
+        // The form stays usable if the session check cannot complete.
+      }
+      if (active) {
+        setIsReady(true);
       }
     }
 
@@ -38,103 +69,104 @@ export function SignInForm() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isSubmitting) return;
     setErrorMessage(null);
     setIsSubmitting(true);
+    let signedIn = false;
     try {
       const csrfResponse = await fetch("/api/csrf", { cache: "no-store" });
-      const csrfPayload = (await csrfResponse.json()) as { token?: string };
-      if (!csrfResponse.ok || !csrfPayload.token) {
+      const csrfPayload = (await csrfResponse
+        .json()
+        .catch(() => ({}))) as { token?: unknown };
+      if (!csrfResponse.ok || typeof csrfPayload.token !== "string") {
         setErrorMessage("Unable to prepare secure sign-in. Please try again.");
         return;
       }
 
       const response = await fetch("/api/auth/sign-in", {
         method: "POST",
+        cache: "no-store",
         headers: {
           "Content-Type": "application/json",
           "X-CSRF-Token": csrfPayload.token,
         },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email: email.trim(), password }),
       });
 
       if (!response.ok) {
-        const payload = (await response.json()) as {
-          error?: { code?: string };
-        };
+        const code = await readErrorCode(response);
         setErrorMessage(
-          payload.error?.code === "STAFF_ACCESS_DENIED"
-            ? "This account does not have active RouteBook staff access."
-            : payload.error?.code === "INVALID_CREDENTIALS"
-              ? "Email or password is incorrect."
-              : "Sign-in failed. Please try again.",
+          (code && signInErrorMessages[code]) ??
+            "Sign-in failed. Please try again.",
         );
+        setPassword("");
         return;
       }
 
+      signedIn = true;
       router.replace("/");
+      router.refresh();
     } catch {
       setErrorMessage("Unable to reach RouteBook. Please try again.");
     } finally {
-      setIsSubmitting(false);
+      // Keep the button disabled while navigating away after a successful sign-in.
+      if (!signedIn) {
+        setIsSubmitting(false);
+        setFailedAttempts((count) => count + 1);
+      }
     }
   }
 
   return (
     <form className="mt-7 space-y-5" onSubmit={handleSubmit}>
-      <div>
-        <label
-          className="mb-1.5 block text-sm font-medium text-slate-800"
-          htmlFor="email"
-        >
-          Email
-        </label>
-        <input
-          autoComplete="username"
-          className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-950 outline-none transition placeholder:text-slate-400 focus:border-blue-700 focus:ring-2 focus:ring-blue-100"
-          id="email"
-          maxLength={254}
-          name="email"
-          onChange={(event) => setEmail(event.target.value)}
-          required
-          type="email"
-          value={email}
-        />
-      </div>
-      <div>
-        <label
-          className="mb-1.5 block text-sm font-medium text-slate-800"
-          htmlFor="password"
-        >
-          Password
-        </label>
-        <input
+      {notice === "signed-out" && !errorMessage ? (
+        <Alert variant="success">You have been signed out.</Alert>
+      ) : null}
+      {notice === "session-expired" && !errorMessage ? (
+        <Alert variant="warning">Your session has ended. Sign in again to continue.</Alert>
+      ) : null}
+      <Input
+        autoComplete="username"
+        id="email"
+        label="Email"
+        maxLength={254}
+        name="email"
+        onChange={(event) => setEmail(event.target.value)}
+        required
+        type="email"
+        value={email}
+      />
+      <div className="space-y-2">
+        <Input
           autoComplete="current-password"
-          className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-950 outline-none transition placeholder:text-slate-400 focus:border-blue-700 focus:ring-2 focus:ring-blue-100"
           id="password"
+          label="Password"
           maxLength={256}
           name="password"
           onChange={(event) => setPassword(event.target.value)}
           required
-          type="password"
+          type={showPassword ? "text" : "password"}
           value={password}
         />
+        <label className="inline-flex min-h-7 cursor-pointer items-center gap-2 py-1 text-sm text-slate-600">
+          <input
+            checked={showPassword}
+            className="size-4 rounded border-slate-300 accent-blue-700"
+            onChange={(event) => setShowPassword(event.target.checked)}
+            type="checkbox"
+          />
+          Show password
+        </label>
       </div>
-      {errorMessage ? (
-        <p
-          aria-live="polite"
-          className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-800"
-          role="alert"
-        >
-          {errorMessage}
-        </p>
-      ) : null}
-      <button
-        className="w-full rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
-        disabled={!isReady || isSubmitting}
+      {errorMessage ? <Alert variant="error">{errorMessage}</Alert> : null}
+      <Button
+        className="w-full"
+        disabled={!isReady}
+        loading={isSubmitting}
         type="submit"
       >
         {isSubmitting ? "Signing in..." : "Sign in"}
-      </button>
+      </Button>
     </form>
   );
 }

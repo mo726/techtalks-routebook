@@ -135,7 +135,17 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const profile = await findStaffProfile(data.user.id);
+  let profile: Awaited<ReturnType<typeof findStaffProfile>>;
+  try {
+    profile = await findStaffProfile(data.user.id);
+  } catch {
+    // Without a verified staff profile the new session must not stay active.
+    await supabase.auth.signOut().catch(() => undefined);
+    return NextResponse.json(
+      { error: { code: "AUTH_SERVICE_UNAVAILABLE" } },
+      { status: 503, headers: { "Cache-Control": "private, no-store" } },
+    );
+  }
   const access = resolveStaffAccess(profile, ["DRIVER", "SUPERVISOR"]);
 
   if (!access.ok) {
