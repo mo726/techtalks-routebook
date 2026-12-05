@@ -139,7 +139,14 @@ and send `Cache-Control: private, no-store`.
 | Endpoint | Fields in `data` |
 | --- | --- |
 | `GET /api/customers/{id}/balance` | `signedBalanceCents`, `invoiceOutstandingTotalCents`, `excessPendingReviewTotalCents`, `reviewRequired`, `balanceLabel` |
-| `GET /api/customers/{id}/account` | All balance fields, plus `openingBalanceCents`, `invoices`, `payments`, `nextInvoiceCursor`, and `nextPaymentCursor` |
+| `GET /api/customers/{id}/account` | All balance fields, plus `customerName`, `customerLocation`, `openingBalanceCents`, `invoices`, `payments`, `nextInvoiceCursor`, and `nextPaymentCursor` |
+
+The account endpoint includes supervisor-only opening-balance provenance:
+`openingBalanceSource`, `openingBalanceVerifiedBy`, `openingBalanceVerifiedByName`,
+and `openingBalanceVerifiedAt`. Drivers receive none of those provenance fields,
+and can read only customers assigned to their currently open van day. Invoice and
+payment history can be paged independently with `invoiceCursor` and
+`paymentCursor`; each list defaults to 25 rows and accepts up to 100.
 
 With a negative signed balance, `balanceLabel` is `excess pending review`. For
 other balances it is `null`. `reviewRequired` indicates excess on any invoice,

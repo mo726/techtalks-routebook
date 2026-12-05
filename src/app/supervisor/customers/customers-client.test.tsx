@@ -36,6 +36,10 @@ describe("CustomersClient", () => {
     const rows = within(table).getAllByRole("row");
     expect(rows).toHaveLength(3);
     expect(within(rows[1]).getByText("Cedar Market")).toBeInTheDocument();
+    expect(within(rows[1]).getByRole("link", { name: "Cedar Market" })).toHaveAttribute(
+      "href",
+      `/customers/${customer.id}/account`,
+    );
     expect(within(rows[1]).getByText("Hamra, Beirut")).toBeInTheDocument();
     expect(within(rows[1]).getByText("Active")).toBeInTheDocument();
     expect(within(rows[2]).getByText("Archived")).toBeInTheDocument();

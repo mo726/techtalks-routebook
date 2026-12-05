@@ -637,7 +637,12 @@ export function DriverVisitsClient() {
                   </p>
 
                   <h2 className="mt-1 text-lg font-semibold text-slate-950">
-                    {visit.customer.name}
+                    <Link
+                      className="rounded-sm underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-blue-700"
+                      href={`/customers/${encodeURIComponent(visit.customer.id)}/account`}
+                    >
+                      {visit.customer.name}
+                    </Link>
                   </h2>
 
                   <p className="mt-1 text-sm text-slate-600">

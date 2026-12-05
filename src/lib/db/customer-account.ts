@@ -10,9 +10,12 @@ import { OperationResourceNotFoundError } from "@/lib/db/operation-transaction";
 import { getPool } from "@/lib/db/pool";
 
 type OpeningBalance = {
+  customerName: string;
+  customerLocation: string;
   openingBalanceCents: string;
   openingBalanceSource: string | null;
   openingBalanceVerifiedBy: string | null;
+  openingBalanceVerifiedByName?: string | null;
   openingBalanceVerifiedAt: string | null;
 };
 
@@ -38,12 +41,17 @@ const invoiceBalanceJoins = `
 
 async function readOpeningBalance(client: PoolClient, customerId: string, viewer: Viewer) {
   const { rows: [customer] } = await client.query<OpeningBalance>(
-    `SELECT customer.opening_balance_cents::text AS "openingBalanceCents",
+    `SELECT customer.name AS "customerName",
+            customer.location AS "customerLocation",
+            customer.opening_balance_cents::text AS "openingBalanceCents",
             CASE WHEN $2::boolean THEN customer.opening_balance_source END AS "openingBalanceSource",
             CASE WHEN $2 THEN customer.opening_balance_verified_by END AS "openingBalanceVerifiedBy",
+            CASE WHEN $2 THEN verifier.display_name END AS "openingBalanceVerifiedByName",
             CASE WHEN $2 THEN to_char(customer.opening_balance_verified_at AT TIME ZONE 'UTC',
               'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') END AS "openingBalanceVerifiedAt"
        FROM routebook.customers AS customer
+       LEFT JOIN routebook.staff_profiles AS verifier
+         ON verifier.id = customer.opening_balance_verified_by
       WHERE customer.id = $1 AND ($2 OR EXISTS (
         SELECT 1
           FROM routebook.van_days AS day
@@ -222,7 +230,11 @@ export function getCustomerAccount(
       ...payments,
       ...(viewer.role === "SUPERVISOR"
         ? customer
-        : { openingBalanceCents: customer.openingBalanceCents }),
+        : {
+            customerName: customer.customerName,
+            customerLocation: customer.customerLocation,
+            openingBalanceCents: customer.openingBalanceCents,
+          }),
     };
   }, pool);
 }

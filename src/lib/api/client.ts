@@ -18,6 +18,10 @@ import {
   invoiceCorrectionResponseSchema,
   type InvoiceCorrectionResponse,
 } from "./contracts/invoice-correction";
+import {
+  customerAccountResponseSchema,
+  type CustomerAccountResponse,
+} from "./contracts/customer-account";
 import { correctInvoiceInputSchema } from "@/lib/money";
 
 type ApiErrorPayload = {
@@ -178,6 +182,64 @@ export async function getDriverVisits(
   if (!parsed.success) {
     throw new ApiClientError(
       "The visits service returned an invalid response.",
+      502,
+      "INVALID_RESPONSE",
+    );
+  }
+
+  return parsed.data;
+}
+
+export async function getCustomerAccount(
+  customerId: string,
+  options: {
+    invoiceCursor?: string | null;
+    paymentCursor?: string | null;
+    signal?: AbortSignal;
+  } = {},
+  fetcher: typeof fetch = fetch,
+): Promise<CustomerAccountResponse> {
+  const query = new URLSearchParams();
+  if (options.invoiceCursor) query.set("invoiceCursor", options.invoiceCursor);
+  if (options.paymentCursor) query.set("paymentCursor", options.paymentCursor);
+  const suffix = query.size > 0 ? `?${query.toString()}` : "";
+  let response: Response;
+
+  try {
+    response = await fetcher(
+      `/api/customers/${encodeURIComponent(customerId)}/account${suffix}`,
+      {
+        method: "GET",
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+        signal: options.signal,
+      },
+    );
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw error;
+    }
+
+    throw new ApiClientError(
+      "The customer account service could not be reached.",
+      0,
+      "NETWORK_ERROR",
+    );
+  }
+
+  const payload = await readJson(response);
+  if (!response.ok) {
+    throw getApiError(
+      payload,
+      response.status,
+      "The customer account could not be loaded.",
+    );
+  }
+
+  const parsed = customerAccountResponseSchema.safeParse(payload);
+  if (!parsed.success) {
+    throw new ApiClientError(
+      "The customer account service returned an invalid response.",
       502,
       "INVALID_RESPONSE",
     );

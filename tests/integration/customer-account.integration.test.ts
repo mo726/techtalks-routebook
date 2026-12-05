@@ -300,7 +300,7 @@ describe("P-25 customer balances and account history on PostgreSQL", () => {
         amountCents: "1000",
       });
     }
-    for (const field of ["openingBalanceSource", "openingBalanceVerifiedBy", "openingBalanceVerifiedAt"]) {
+    for (const field of ["openingBalanceSource", "openingBalanceVerifiedBy", "openingBalanceVerifiedByName", "openingBalanceVerifiedAt"]) {
       expect(settled).not.toHaveProperty(field);
     }
   });
