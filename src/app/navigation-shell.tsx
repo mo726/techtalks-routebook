@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SignOutButton } from "./sign-out-button";
 import type { StaffRole } from "@/lib/auth/authorization";
 
@@ -37,6 +37,18 @@ export function RouteBookShell({
   children,
 }: RouteBookShellProps) {
   const [isNavigationOpen, setIsNavigationOpen] = useState(false);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!isNavigationOpen) return;
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      setIsNavigationOpen(false);
+      menuButtonRef.current?.focus();
+    }
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [isNavigationOpen]);
   const roleLabel = role === "SUPERVISOR" ? "Supervisor" : "Driver";
 
   return (
@@ -61,6 +73,7 @@ export function RouteBookShell({
               }
               className="inline-flex size-10 items-center justify-center rounded-lg border border-slate-200 text-slate-700 transition hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 md:hidden"
               onClick={() => setIsNavigationOpen((isOpen) => !isOpen)}
+              ref={menuButtonRef}
               type="button"
             >
               <svg
@@ -133,7 +146,7 @@ export function RouteBookShell({
           </nav>
         </aside>
 
-        <main className="min-w-0 flex-1" id="main-content">
+        <main className="min-w-0 flex-1 focus:outline-none" id="main-content" tabIndex={-1}>
           {children}
         </main>
       </div>

@@ -2,14 +2,16 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Alert, Button, Input } from "@/components/ui";
 import { createCustomer } from "@/lib/api/catalog";
 import {
   PageHeader,
   catalogErrorMessage,
   characterCount,
+  focusFirstInvalid,
   linkButtonClasses,
+  useFocusAfterRender,
   useIdempotencyKey,
 } from "../../catalog-shared";
 
@@ -32,6 +34,9 @@ export function validateCustomer(values: Record<Field, string>): FieldErrors {
 export function CustomerForm() {
   const router = useRouter();
   const keyFor = useIdempotencyKey();
+  const focusAfterRender = useFocusAfterRender();
+  const formRef = useRef<HTMLFormElement>(null);
+  const submitRef = useRef<HTMLButtonElement>(null);
   const [values, setValues] = useState<Record<Field, string>>({ name: "", location: "" });
   const [errors, setErrors] = useState<FieldErrors>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -49,7 +54,10 @@ export function CustomerForm() {
 
     const validation = validateCustomer(values);
     setErrors(validation);
-    if (Object.keys(validation).length > 0) return;
+    if (Object.keys(validation).length > 0) {
+      focusAfterRender(() => focusFirstInvalid(formRef.current));
+      return;
+    }
 
     const body = { name: values.name.trim(), location: values.location.trim() };
     setIsSaving(true);
@@ -60,6 +68,8 @@ export function CustomerForm() {
     } catch (error) {
       setSubmitError(catalogErrorMessage(error, "The customer could not be created. Try again."));
       setIsSaving(false);
+      // The submit button was disabled while saving; give keyboard focus back.
+      focusAfterRender(() => submitRef.current?.focus());
     }
   }
 
@@ -75,6 +85,7 @@ export function CustomerForm() {
         className="max-w-xl space-y-5 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
         noValidate
         onSubmit={handleSubmit}
+        ref={formRef}
       >
         <Input
           autoComplete="organization"
@@ -101,7 +112,7 @@ export function CustomerForm() {
           <Link className={linkButtonClasses.secondary} href="/supervisor/customers">
             Cancel
           </Link>
-          <Button loading={isSaving} type="submit">
+          <Button loading={isSaving} ref={submitRef} type="submit">
             {isSaving ? "Saving..." : "Create customer"}
           </Button>
         </div>

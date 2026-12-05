@@ -68,6 +68,7 @@ describe("CustomerForm", () => {
 
     expect(await screen.findByText("Enter the customer's name.")).toBeInTheDocument();
     expect(screen.getByLabelText("Customer name")).toHaveAttribute("aria-invalid", "true");
+    await waitFor(() => expect(screen.getByLabelText("Customer name")).toHaveFocus());
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -134,6 +135,10 @@ describe("CustomerForm", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Only supervisors can manage customers and products.",
+    );
+    // Focus returns to the submit button so a keyboard user can retry.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Create customer" })).toHaveFocus(),
     );
   });
 });

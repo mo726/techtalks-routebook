@@ -606,7 +606,7 @@ export function SupervisorVanDaysClient({ today }: { today: string }) {
                     <span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-700">{day.state.toLowerCase()}</span>
                   </span>
                   <span className="mt-1 block text-sm text-slate-600">{dateLabel(day.businessDate)} · {day.driver.displayName}</span>
-                  <span className="mt-1 block text-xs text-slate-500">{day.load.length} load products · {day.visits.length} visits{dayDraft?.dirty ? " · unsaved draft" : ""}</span>
+                  <span className="mt-1 block text-xs text-slate-600">{day.load.length} load products · {day.visits.length} visits{dayDraft?.dirty ? " · unsaved draft" : ""}</span>
                 </button>
                 </li>
               );

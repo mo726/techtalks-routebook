@@ -146,3 +146,20 @@ describe("Table", () => {
     expect(screen.getByRole("cell", { name: "Cedar Market" })).toBeInTheDocument();
   });
 });
+
+describe("Table scrolling", () => {
+  it("makes the scroll container reachable by keyboard and names it", () => {
+    render(
+      <Table caption="Stock list">
+        <TableBody>
+          <TableRow>
+            <TableCell>Water</TableCell>
+          </TableRow>
+        </TableBody>
+      </Table>,
+    );
+
+    const region = screen.getByRole("region", { name: "Stock list" });
+    expect(region).toHaveAttribute("tabindex", "0");
+  });
+});

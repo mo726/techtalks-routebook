@@ -144,7 +144,7 @@ export function DriverInvoiceClient({
   const canRecordPayment = outstanding > 0n && vanDay.state === "OPEN";
 
   return (
-    <main className="mx-auto w-full max-w-5xl space-y-6">
+    <div className="mx-auto w-full max-w-5xl space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Link
           href={`/driver/visits#visit-${visit.id}`}
@@ -339,6 +339,6 @@ export function DriverInvoiceClient({
           Back to visit
         </Link>
       </div>
-    </main>
+    </div>
   );
 }

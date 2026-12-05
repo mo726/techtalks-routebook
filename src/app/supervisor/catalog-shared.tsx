@@ -112,6 +112,29 @@ export function usePagedList<T>(loader: PageLoader<T>) {
 }
 
 /**
+ * Run a focus change after React has re-rendered, for example once a button
+ * that was disabled while saving is enabled again.
+ */
+export function useFocusAfterRender() {
+  const pending = useRef<(() => void) | null>(null);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const run = pending.current;
+    pending.current = null;
+    run?.();
+  }, [tick]);
+  return useCallback((focus: () => void) => {
+    pending.current = focus;
+    setTick((value) => value + 1);
+  }, []);
+}
+
+/** Focus the first form control that is marked invalid. */
+export function focusFirstInvalid(form: HTMLFormElement | null) {
+  form?.querySelector<HTMLElement>("[aria-invalid='true']")?.focus();
+}
+
+/**
  * One idempotency key per set of form values: retrying the same values reuses
  * the key (so a lost response cannot create a duplicate), while changed values
  * get a fresh key.
@@ -145,7 +168,7 @@ export function PageHeader({
       <div>
         {backHref ? (
           <Link
-            className="mb-2 inline-flex text-sm font-medium text-blue-700 hover:text-blue-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+            className="mb-1 inline-flex min-h-9 items-center rounded-md text-sm font-medium text-blue-700 hover:text-blue-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
             href={backHref}
           >
             ← {backLabel}

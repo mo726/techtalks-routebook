@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { Fragment, useRef, type ReactNode } from "react";
 import {
   Alert,
   Button,
@@ -19,6 +19,7 @@ import {
   PageHeader,
   catalogErrorMessage,
   linkButtonClasses,
+  useFocusAfterRender,
   usePagedList,
   type PageResult,
 } from "./catalog-shared";
@@ -52,11 +53,22 @@ export function CatalogList<T extends { id: string }>({
   title,
 }: CatalogListProps<T>) {
   const list = usePagedList(load);
+  const loadMoreRef = useRef<HTMLButtonElement>(null);
+  const countRef = useRef<HTMLParagraphElement>(null);
+  const focusAfterRender = useFocusAfterRender();
+  const [primaryColumn, ...detailColumns] = columns;
   const createLink = (
     <Link className={linkButtonClasses.primary} href={createHref}>
       New {noun.singular}
     </Link>
   );
+
+  async function loadMore() {
+    await list.loadMore();
+    // The button is disabled while loading, which drops keyboard focus.
+    // Put focus back on it, or on the count once everything is loaded.
+    focusAfterRender(() => (loadMoreRef.current ?? countRef.current)?.focus());
+  }
 
   return (
     <div className="space-y-6">
@@ -80,7 +92,23 @@ export function CatalogList<T extends { id: string }>({
         />
       ) : (
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-          <Table caption={`${title} list`}>
+          {/* Phones: one card per record, so nothing is cut off at 360px. */}
+          <ul aria-label={`${title} list`} className="divide-y divide-slate-100 sm:hidden">
+            {list.items.map((item) => (
+              <li className="px-4 py-4" key={item.id}>
+                <div className="text-base">{primaryColumn.cell(item)}</div>
+                <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+                  {detailColumns.map((column) => (
+                    <Fragment key={column.header}>
+                      <dt className="text-slate-500">{column.header}</dt>
+                      <dd className="min-w-0 break-words text-slate-800">{column.cell(item)}</dd>
+                    </Fragment>
+                  ))}
+                </dl>
+              </li>
+            ))}
+          </ul>
+          <Table caption={`${title} list`} containerClassName="hidden sm:block">
             <TableHead>
               <TableRow>
                 {columns.map((column) => (
@@ -102,8 +130,13 @@ export function CatalogList<T extends { id: string }>({
               ))}
             </TableBody>
           </Table>
-          <footer className="flex flex-col gap-3 border-t border-slate-100 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-            <p aria-live="polite" className="text-sm text-slate-600">
+          <footer className="flex flex-col gap-3 border-t border-slate-100 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+            <p
+              aria-live="polite"
+              className="text-sm text-slate-600 focus:outline-none"
+              ref={countRef}
+              tabIndex={-1}
+            >
               Showing {list.items.length}{" "}
               {list.items.length === 1 ? noun.singular : noun.plural}
               {list.hasMore ? " so far" : ""}
@@ -111,7 +144,8 @@ export function CatalogList<T extends { id: string }>({
             {list.hasMore ? (
               <Button
                 loading={list.isLoadingMore}
-                onClick={() => void list.loadMore()}
+                onClick={() => void loadMore()}
+                ref={loadMoreRef}
                 variant="secondary"
               >
                 Load more
@@ -119,7 +153,7 @@ export function CatalogList<T extends { id: string }>({
             ) : null}
           </footer>
           {list.loadMoreError ? (
-            <div className="px-5 pb-4">
+            <div className="px-4 pb-4 sm:px-5">
               <Alert variant="error">
                 {catalogErrorMessage(list.loadMoreError, `More ${noun.plural} could not be loaded.`)}
               </Alert>
