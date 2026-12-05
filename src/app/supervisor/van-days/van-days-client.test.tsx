@@ -573,6 +573,30 @@ describe("SupervisorVanDaysClient", () => {
     expect(screen.queryByLabelText("Active customer")).not.toBeInTheDocument();
   });
 
+  it("links an OPEN van day to its reconciliation and closing screen", async () => {
+    installApi([{ ...makeDay(), state: "OPEN" as const }]);
+    render(<SupervisorVanDaysClient today="2026-06-01" />);
+
+    const link = await screen.findByRole("link", { name: "Close this day" });
+    expect(link).toHaveAttribute("href", `/supervisor/reconciliation?vanDayId=${dayId}`);
+  });
+
+  it("links a CLOSED van day to its saved read-only reconciliation", async () => {
+    installApi([{ ...makeDay(), state: "CLOSED" as const }]);
+    render(<SupervisorVanDaysClient today="2026-06-01" />);
+
+    const link = await screen.findByRole("link", { name: "View saved reconciliation" });
+    expect(link).toHaveAttribute("href", `/supervisor/reconciliation?vanDayId=${dayId}`);
+  });
+
+  it("does not show a reconciliation close link for PREPARING days", async () => {
+    installApi([makeDay()]);
+    render(<SupervisorVanDaysClient today="2026-06-01" />);
+    await screen.findByRole("heading", { name: "VAN-A" });
+    expect(screen.queryByRole("link", { name: "Close this day" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "View saved reconciliation" })).not.toBeInTheDocument();
+  });
+
   it("retries uncertain writes with the exact original body and idempotency key", async () => {
     api.replaceVanDayLoad.mockRejectedValueOnce(new ApiClientError("uncertain", 0, "NETWORK_ERROR", true));
     render(<SupervisorVanDaysClient today="2026-06-01" />);

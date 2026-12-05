@@ -692,6 +692,11 @@ export function SupervisorVanDaysClient({ today }: { today: string }) {
                 <div className="mt-3 flex flex-wrap items-center gap-3">
                   {detailLoading ? <p aria-live="polite" className="text-sm text-slate-600" role="status">Refreshing the latest saved state…</p> : null}
                   <Button disabled={detailLoading || busy || Boolean(uncertain)} onClick={() => void refreshSelectedDay()} size="sm" variant="secondary">Refresh van day</Button>
+                  {selectedDay.state === "OPEN" ? (
+                    <Link className="inline-flex min-h-10 items-center rounded-lg px-3 text-sm font-semibold text-blue-700 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" href={`/supervisor/reconciliation?vanDayId=${encodeURIComponent(selectedDay.id)}`}>Close this day</Link>
+                  ) : selectedDay.state === "CLOSED" ? (
+                    <Link className="inline-flex min-h-10 items-center rounded-lg px-3 text-sm font-semibold text-blue-700 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" href={`/supervisor/reconciliation?vanDayId=${encodeURIComponent(selectedDay.id)}`}>View saved reconciliation</Link>
+                  ) : null}
                 </div>
                 {detailError ? <ErrorState className="mt-3" message={detailError} onRetry={() => void refreshSelectedDay()} title="Could not refresh van day" /> : null}
                 {refreshBlocked.has(selectedDay.id) ? <Alert className="mt-3" variant="warning" title="Refresh required">The write succeeded, but its current server state is unknown. Refresh before continuing.</Alert> : null}
