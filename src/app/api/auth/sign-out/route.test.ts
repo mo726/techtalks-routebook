@@ -56,6 +56,24 @@ describe("POST /api/auth/sign-out", () => {
     expect(auth.signOut).not.toHaveBeenCalled();
   });
 
+  it.each([
+    "bad_jwt",
+    "session_expired",
+    "session_not_found",
+    "refresh_token_not_found",
+    "refresh_token_already_used",
+  ])("returns 401 for a rejected session token (%s)", async (code) => {
+    auth.getUser.mockResolvedValue({
+      data: { user: null },
+      error: { name: "AuthApiError", status: 400, code },
+    });
+
+    const response = await POST(signOutRequest());
+
+    expect(response.status).toBe(401);
+    expect(auth.signOut).not.toHaveBeenCalled();
+  });
+
   it("does not sign out when the CSRF check fails", async () => {
     vi.mocked(validateCsrfRequest).mockReturnValue(
       NextResponse.json({ error: { code: "INVALID_CSRF_TOKEN" } }, { status: 403 }),

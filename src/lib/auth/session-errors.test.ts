@@ -10,8 +10,29 @@ describe("isMissingAuthSession", () => {
     expect(isMissingAuthSession(null)).toBe(false);
   });
 
+  it("recognizes rejected or expired session credentials as unauthenticated", () => {
+    for (const code of [
+      "bad_jwt",
+      "session_expired",
+      "session_not_found",
+      "refresh_token_not_found",
+      "refresh_token_already_used",
+    ]) {
+      expect(isMissingAuthSession({ name: "AuthApiError", status: 400, code })).toBe(
+        true,
+      );
+    }
+  });
+
   it("does not treat unrelated Auth errors as an anonymous session", () => {
     expect(isMissingAuthSession({ name: "AuthRetryableFetchError" })).toBe(false);
     expect(isMissingAuthSession({ name: "AuthApiError", status: 503 })).toBe(false);
+    expect(
+      isMissingAuthSession({
+        name: "AuthApiError",
+        status: 400,
+        code: "invalid_credentials",
+      }),
+    ).toBe(false);
   });
 });
