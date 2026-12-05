@@ -202,7 +202,7 @@ async function getCsrfToken(fetcher: typeof fetch): Promise<string> {
   return parsed.data.token;
 }
 
-async function mutate<TSchema extends z.ZodType>(
+export async function mutate<TSchema extends z.ZodType>(
   method: "POST" | "PUT",
   path: string,
   body: unknown,
