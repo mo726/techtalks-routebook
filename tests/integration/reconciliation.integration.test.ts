@@ -9,10 +9,12 @@ import { POST as pay } from "@/app/api/invoices/[id]/payments/route";
 import { GET as getReceipt } from "@/app/api/operations/[key]/route";
 import { POST as close } from "@/app/api/van-days/[id]/close/route";
 import { GET as preview } from "@/app/api/van-days/[id]/reconciliation/route";
+import { GET as getCustomerAccount } from "@/app/api/customers/[id]/account/route";
 import {
   closeDayResponseSchema,
   reconciliationPreviewResponseSchema,
 } from "@/lib/api/contracts/reconciliation";
+import { customerAccountResponseSchema } from "@/lib/api/contracts/customer-account";
 import type { StaffProfile, StaffRole } from "@/lib/auth/authorization";
 import { closeVanDay, getReconciliation } from "@/lib/reconciliation/postgres-reconciliation";
 import { createCsrfToken } from "@/lib/security/csrf";
@@ -114,6 +116,14 @@ async function recordPayment(invoiceId: string, amountCents: string, expectedInv
   await responseBody(await pay(mutation, context(invoiceId)), 201);
 }
 
+async function readCustomerAccount(customerId = fixtures.invoiceCustomer) {
+  const response = await getCustomerAccount(
+    request(`/api/customers/${customerId}/account`, fixtures.supervisor),
+    context(customerId),
+  );
+  return customerAccountResponseSchema.parse(await responseBody(response, 200)).data;
+}
+
 async function addLoad(dayId: string, productId: string, quantity: number) {
   await getAdminPool().query(
     "INSERT INTO routebook.load_items (day_id, product_id, opening_qty) VALUES ($1, $2, $3)",
@@ -168,6 +178,250 @@ afterEach(async () => {
   );
   await admin.query("DELETE FROM routebook.visits WHERE day_id = ANY($1::uuid[])", [dayIds]);
   await cleanupIntegrationFixtures(fixtures);
+});
+
+describe("P-29 invoice corrections on PostgreSQL", () => {
+  it("meets the T-04 paid correction totals and preserves payment and customer balance state", async () => {
+    const admin = getAdminPool();
+    const productId = randomUUID();
+    await admin.query(
+      "INSERT INTO routebook.products (id, name, unit, price_cents) VALUES ($1, $2, 'unit', 500)",
+      [productId, `${fixtures.prefix} T04 Product`],
+    );
+    await addLoad(fixtures.dayA, productId, 100);
+    const invoiceId = await recordSale(fixtures.invoiceVisit, productId, 10);
+    await recordPayment(invoiceId, "3000", 1);
+
+    const { rows: [line] } = await admin.query<{ id: string }>(
+      "SELECT id FROM routebook.invoice_lines WHERE invoice_id = $1",
+      [invoiceId],
+    );
+    const paymentsBefore = (await admin.query(
+      "SELECT id, amount_cents::text AS amount_cents, received_by FROM routebook.payments WHERE invoice_id = $1 ORDER BY id",
+      [invoiceId],
+    )).rows;
+    const { rows: [dayBefore] } = await admin.query<{ revision: number }>(
+      "SELECT revision FROM routebook.van_days WHERE id = $1",
+      [fixtures.dayA],
+    );
+    const reason = "Correct the overstated delivered quantity";
+    const response = await correct(request(`/api/invoices/${invoiceId}/corrections`, fixtures.supervisor, {
+      lineId: line.id,
+      newQuantity: 8,
+      expectedInvoiceVersion: 2,
+      reason,
+    }), context(invoiceId));
+    const result = await responseBody(response, 200) as {
+      data: {
+        correctionId: string;
+        invoiceVersion: number;
+        invoiceTotalCents: string;
+        invoiceBalanceCents: string;
+        outstandingCents: string;
+        availableQuantity: number;
+        totalPaidCents: string;
+        excessPaymentCents: string;
+        reviewRequired: boolean;
+      };
+    };
+
+    expect(result.data).toMatchObject({
+      invoiceVersion: 3,
+      invoiceTotalCents: "4000",
+      invoiceBalanceCents: "1000",
+      outstandingCents: "1000",
+      availableQuantity: 92,
+      totalPaidCents: "3000",
+      excessPaymentCents: "0",
+      reviewRequired: false,
+    });
+    const { rows: [saved] } = await admin.query<{
+      version: number;
+      quantity: number;
+      unit_price_cents: string;
+      revision: number;
+    }>(
+      `SELECT invoice.version, line.quantity, line.unit_price_cents::text,
+              day.revision
+         FROM routebook.invoices AS invoice
+         JOIN routebook.invoice_lines AS line ON line.invoice_id = invoice.id
+         JOIN routebook.visits AS visit ON visit.id = invoice.visit_id
+         JOIN routebook.van_days AS day ON day.id = visit.day_id
+        WHERE invoice.id = $1`,
+      [invoiceId],
+    );
+    expect(saved).toMatchObject({ version: 3, quantity: 8, unit_price_cents: "500", revision: dayBefore.revision + 1 });
+    expect((await admin.query(
+      "SELECT id, amount_cents::text AS amount_cents, received_by FROM routebook.payments WHERE invoice_id = $1 ORDER BY id",
+      [invoiceId],
+    )).rows).toEqual(paymentsBefore);
+
+    const corrections = (await admin.query(
+      `SELECT actor_id, old_qty, new_qty, reason, resulting_version
+         FROM routebook.invoice_corrections WHERE invoice_id = $1`,
+      [invoiceId],
+    )).rows;
+    expect(corrections).toEqual([{
+      actor_id: fixtures.supervisor.id,
+      old_qty: 10,
+      new_qty: 8,
+      reason,
+      resulting_version: 3,
+    }]);
+    const account = await readCustomerAccount();
+    expect(account).toMatchObject({
+      signedBalanceCents: "1000",
+      invoiceOutstandingTotalCents: "1000",
+      excessPendingReviewTotalCents: "0",
+      reviewRequired: false,
+      invoices: [expect.objectContaining({
+        id: invoiceId,
+        totalCents: "4000",
+        paidCents: "3000",
+        outstandingCents: "1000",
+        excessPaymentCents: "0",
+        reviewRequired: false,
+      })],
+      payments: [expect.objectContaining({ invoiceId, amountCents: "3000" })],
+    });
+  });
+
+  it("meets T-11 excess review, replays the exact correction once, and recovers its supervisor receipt", async () => {
+    const admin = getAdminPool();
+    const invoiceId = await recordSale(fixtures.invoiceVisit, bottles, 20);
+    await recordPayment(invoiceId, "2000", 1);
+    const { rows: [line] } = await admin.query<{ id: string }>(
+      "SELECT id FROM routebook.invoice_lines WHERE invoice_id = $1",
+      [invoiceId],
+    );
+    const reason = "Correct the overstated delivered quantity";
+    const input = {
+      lineId: line.id,
+      newQuantity: 15,
+      expectedInvoiceVersion: 2,
+      reason,
+    };
+    const key = randomUUID();
+    const firstResponse = await correct(
+      request(`/api/invoices/${invoiceId}/corrections`, fixtures.supervisor, input, key),
+      context(invoiceId),
+    );
+    const firstBody = await responseBody(firstResponse, 200);
+    expect(firstBody).toMatchObject({
+      success: true,
+      data: {
+        invoiceVersion: 3,
+        invoiceTotalCents: "1500",
+        invoiceBalanceCents: "-500",
+        outstandingCents: "0",
+        availableQuantity: 85,
+        totalPaidCents: "2000",
+        excessPaymentCents: "500",
+        reviewRequired: true,
+      },
+    });
+
+    const snapshot = async () => {
+      const { rows } = await admin.query<{
+        version: number;
+        quantity: number;
+        revision: number;
+        paid_cents: string;
+        correction_count: number;
+        available_quantity: string;
+      }>(
+        `SELECT invoice.version, line.quantity, day.revision,
+                (SELECT COALESCE(SUM(payment.amount_cents), 0)::text
+                   FROM routebook.payments AS payment WHERE payment.invoice_id = invoice.id) AS paid_cents,
+                (SELECT count(*)::int FROM routebook.invoice_corrections AS correction
+                  WHERE correction.invoice_id = invoice.id) AS correction_count,
+                (load.opening_qty - (SELECT COALESCE(SUM(sold.quantity), 0)
+                   FROM routebook.visits AS sold_visit
+                   JOIN routebook.invoices AS sold_invoice ON sold_invoice.visit_id = sold_visit.id
+                   JOIN routebook.invoice_lines AS sold ON sold.invoice_id = sold_invoice.id
+                  WHERE sold_visit.day_id = day.id AND sold.product_id = line.product_id)) AS available_quantity
+           FROM routebook.invoices AS invoice
+           JOIN routebook.invoice_lines AS line ON line.invoice_id = invoice.id
+           JOIN routebook.visits AS visit ON visit.id = invoice.visit_id
+           JOIN routebook.van_days AS day ON day.id = visit.day_id
+           JOIN routebook.load_items AS load ON load.day_id = day.id AND load.product_id = line.product_id
+          WHERE invoice.id = $1`,
+        [invoiceId],
+      );
+      return rows;
+    };
+    const stateAfterCorrection = await snapshot();
+    expect(stateAfterCorrection).toMatchObject([{
+      version: 3,
+      quantity: 15,
+      revision: expect.any(Number),
+      paid_cents: "2000",
+      correction_count: 1,
+      available_quantity: "85",
+    }]);
+    const paymentsAfterCorrection = (await admin.query(
+      "SELECT id, amount_cents::text AS amount_cents, received_by FROM routebook.payments WHERE invoice_id = $1 ORDER BY id",
+      [invoiceId],
+    )).rows;
+    expect(paymentsAfterCorrection).toHaveLength(1);
+    expect(paymentsAfterCorrection[0]).toMatchObject({ amount_cents: "2000", received_by: fixtures.driverA.id });
+    const history = (await admin.query(
+      `SELECT actor_id, old_qty, new_qty, reason, resulting_version
+         FROM routebook.invoice_corrections WHERE invoice_id = $1`,
+      [invoiceId],
+    )).rows;
+    expect(history).toEqual([{
+      actor_id: fixtures.supervisor.id,
+      old_qty: 20,
+      new_qty: 15,
+      reason,
+      resulting_version: 3,
+    }]);
+    const accountAfterCorrection = await readCustomerAccount();
+    expect(accountAfterCorrection).toMatchObject({
+      signedBalanceCents: "-500",
+      invoiceOutstandingTotalCents: "0",
+      excessPendingReviewTotalCents: "500",
+      reviewRequired: true,
+      balanceLabel: "excess pending review",
+      invoices: [expect.objectContaining({
+        id: invoiceId,
+        totalCents: "1500",
+        paidCents: "2000",
+        outstandingCents: "0",
+        excessPaymentCents: "500",
+        reviewRequired: true,
+      })],
+      payments: [expect.objectContaining({ invoiceId, amountCents: "2000" })],
+    });
+
+    const retryResponse = await correct(
+      request(`/api/invoices/${invoiceId}/corrections`, fixtures.supervisor, input, key),
+      context(invoiceId),
+    );
+    expect(await responseBody(retryResponse, 200)).toEqual(firstBody);
+    expect(await snapshot()).toEqual(stateAfterCorrection);
+    expect((await admin.query(
+      "SELECT id, amount_cents::text AS amount_cents, received_by FROM routebook.payments WHERE invoice_id = $1 ORDER BY id",
+      [invoiceId],
+    )).rows).toEqual(paymentsAfterCorrection);
+    expect((await admin.query(
+      "SELECT actor_id, old_qty, new_qty, reason, resulting_version FROM routebook.invoice_corrections WHERE invoice_id = $1",
+      [invoiceId],
+    )).rows).toEqual(history);
+    expect(await readCustomerAccount()).toEqual(accountAfterCorrection);
+
+    const receiptContext = { params: Promise.resolve({ key }) };
+    const otherActorReceipt = await getReceipt(request(`/api/operations/${key}`, fixtures.driverB), receiptContext);
+    expect(otherActorReceipt.status).toBe(404);
+    expect(await responseBody(otherActorReceipt, 404)).toMatchObject({ error: { code: "OPERATION_NOT_FOUND" } });
+    setIntegrationActor(fixtures.supervisor);
+    const ownReceipt = await getReceipt(request(`/api/operations/${key}`, fixtures.supervisor), receiptContext);
+    expect(await responseBody(ownReceipt, 200)).toMatchObject({
+      success: true,
+      data: { requestKey: key, methodRoute: "POST /api/invoices/{id}/corrections", originalStatus: 200, originalResponse: firstBody },
+    });
+  });
 });
 
 describe("P-24 closing on PostgreSQL", () => {

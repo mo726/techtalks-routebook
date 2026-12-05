@@ -51,7 +51,7 @@ export async function GET(
   _request: Request,
   context: { params: Promise<{ id: string }> },
 ) {
-  const access = await requireStaff(["DRIVER"]);
+  const access = await requireStaff(["DRIVER", "SUPERVISOR"]);
 
   if (!access.ok) {
     return access.response;
@@ -158,9 +158,9 @@ export async function GET(
        ) AS corrections ON true
 
        WHERE invoice.id = $1
-         AND day.driver_id = $2
+         AND ($3 = 'SUPERVISOR' OR day.driver_id = $2)
        LIMIT 1`,
-      [params.data.id, access.profile.id],
+      [params.data.id, access.profile.id, access.profile.role],
     );
 
     if (result.rows.length === 0) {

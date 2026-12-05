@@ -11,7 +11,9 @@ vi.mock("@/lib/db/pool", () => ({
 }));
 
 const driverId = "11111111-1111-4111-8111-111111111111";
+const supervisorId = "33333333-3333-4333-8333-333333333333";
 const invoiceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const secondInvoiceId = "99999999-9999-4999-8999-999999999999";
 const visitId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const dayId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const lineId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
@@ -136,18 +138,91 @@ describe("GET /api/invoices/{id}", () => {
       },
     });
 
-    expect(requireStaff).toHaveBeenCalledWith(["DRIVER"]);
+    expect(requireStaff).toHaveBeenCalledWith(["DRIVER", "SUPERVISOR"]);
     expect(query).toHaveBeenCalledWith(
-      expect.stringContaining("day.driver_id = $2"),
-      [invoiceId, driverId],
+      expect.stringContaining("($3 = 'SUPERVISOR' OR day.driver_id = $2)"),
+      [invoiceId, driverId, "DRIVER"],
     );
   });
 
-  it("rejects unauthenticated or unauthorized access", async () => {
+  it("allows an active supervisor to retrieve invoices assigned to different drivers in this deployment", async () => {
+    vi.mocked(requireStaff).mockResolvedValue({
+      ok: true,
+      profile: {
+        id: supervisorId,
+        displayName: "Supervisor",
+        role: "SUPERVISOR",
+        active: true,
+      },
+    });
+    query.mockImplementation(async (_sql: string, values: unknown[]) => ({
+      rows: [{
+        ...invoiceRow,
+        invoice_id: values[0],
+        day_id: values[0] === invoiceId ? dayId : "77777777-7777-4777-8777-777777777777",
+      }],
+    }));
+
+    const first = await getInvoice(invoiceId);
+    const second = await getInvoice(secondInvoiceId);
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(first.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(second.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(requireStaff).toHaveBeenCalledWith(["DRIVER", "SUPERVISOR"]);
+    expect(query).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining("($3 = 'SUPERVISOR' OR day.driver_id = $2)"),
+      [invoiceId, supervisorId, "SUPERVISOR"],
+    );
+    expect(query).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining("($3 = 'SUPERVISOR' OR day.driver_id = $2)"),
+      [secondInvoiceId, supervisorId, "SUPERVISOR"],
+    );
+  });
+
+  it("denies a driver access to another driver's invoice", async () => {
+    query.mockResolvedValue({ rows: [] });
+
+    const response = await getInvoice(secondInvoiceId);
+
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toMatchObject({
+      success: false,
+      error: { code: "NOT_FOUND" },
+    });
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining("($3 = 'SUPERVISOR' OR day.driver_id = $2)"),
+      [secondInvoiceId, driverId, "DRIVER"],
+    );
+  });
+
+  it("rejects unauthenticated access", async () => {
     vi.mocked(requireStaff).mockResolvedValue({
       ok: false,
       response: NextResponse.json(
-        { success: false, error: { code: "ROLE_FORBIDDEN" } },
+        { success: false, error: { code: "UNAUTHENTICATED" } },
+        { status: 401 },
+      ),
+    });
+
+    const response = await getInvoice();
+
+    expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toMatchObject({
+      success: false,
+      error: { code: "UNAUTHENTICATED" },
+    });
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it("rejects an inactive staff profile", async () => {
+    vi.mocked(requireStaff).mockResolvedValue({
+      ok: false,
+      response: NextResponse.json(
+        { success: false, error: { code: "STAFF_PROFILE_INACTIVE" } },
         { status: 403 },
       ),
     });
@@ -155,6 +230,10 @@ describe("GET /api/invoices/{id}", () => {
     const response = await getInvoice();
 
     expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      success: false,
+      error: { code: "STAFF_PROFILE_INACTIVE" },
+    });
     expect(query).not.toHaveBeenCalled();
   });
 
@@ -180,6 +259,28 @@ describe("GET /api/invoices/{id}", () => {
       error: { code: "NOT_FOUND" },
     });
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+  });
+
+  it("returns 404 when a supervisor requests a missing invoice", async () => {
+    vi.mocked(requireStaff).mockResolvedValue({
+      ok: true,
+      profile: {
+        id: supervisorId,
+        displayName: "Supervisor",
+        role: "SUPERVISOR",
+        active: true,
+      },
+    });
+    query.mockResolvedValue({ rows: [] });
+
+    const response = await getInvoice();
+
+    expect(response.status).toBe(404);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    await expect(response.json()).resolves.toMatchObject({
+      success: false,
+      error: { code: "NOT_FOUND" },
+    });
   });
 
   it("reports excess payment as pending supervisor review", async () => {

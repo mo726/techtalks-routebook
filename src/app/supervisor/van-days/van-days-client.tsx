@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -76,6 +77,8 @@ export function SupervisorVanDaysClient({ today }: { today: string }) {
   const cursorRef = useRef<string | null>(null);
   const [selectedDayId, setSelectedDayId] = useState<string | null>(null);
   const selectedDayRef = useRef<string | null>(null);
+  const detailRequestSequences = useRef(new Map<string, number>());
+  const focusRefreshInFlight = useRef(false);
   const [details, setDetails] = useState<Record<string, VanDayRecord & { availableStock: Array<{ productId: string; quantity: number }> }>>({});
   const [drafts, setDrafts] = useState<Record<string, DayDraft>>({});
   const [drivers, setDrivers] = useState<VanDayPage["staff"]>([]);
@@ -122,6 +125,16 @@ export function SupervisorVanDaysClient({ today }: { today: string }) {
   const selectedDraft = selectedDayId ? drafts[selectedDayId] : undefined;
   const recordRef = useRef({ days, details });
   useEffect(() => { recordRef.current = { days, details }; }, [days, details]);
+
+  const beginDetailRequest = useCallback((dayId: string) => {
+    const sequence = (detailRequestSequences.current.get(dayId) ?? 0) + 1;
+    detailRequestSequences.current.set(dayId, sequence);
+    return sequence;
+  }, []);
+
+  const isCurrentDetailRequest = useCallback((dayId: string, sequence: number) => {
+    return detailRequestSequences.current.get(dayId) === sequence;
+  }, []);
 
   const applySnapshot = useCallback((snapshot: VanDayRecord & { availableStock: Array<{ productId: string; quantity: number }> }, resetDraft = false) => {
     setDetails((previous) => ({ ...previous, [snapshot.id]: snapshot }));
@@ -209,18 +222,27 @@ export function SupervisorVanDaysClient({ today }: { today: string }) {
     if (!base) return;
     const controller = new AbortController();
     let active = true;
+    const requestSequence = beginDetailRequest(selectedDayId);
     setDetailLoading(true);
     setDetailError(null);
     getVanDaySnapshot(base, { signal: controller.signal })
-      .then((snapshot) => { if (active) applySnapshot(snapshot, resetDraftOnRefresh.current.has(snapshot.id)); })
+      .then((snapshot) => {
+        if (active && selectedDayRef.current === selectedDayId && isCurrentDetailRequest(selectedDayId, requestSequence)) {
+          applySnapshot(snapshot, resetDraftOnRefresh.current.has(snapshot.id));
+        }
+      })
       .catch((error: unknown) => {
-        if (active && !(error instanceof DOMException && error.name === "AbortError")) {
+        if (active && selectedDayRef.current === selectedDayId && isCurrentDetailRequest(selectedDayId, requestSequence) && !(error instanceof DOMException && error.name === "AbortError")) {
           setDetailError(safeMessage(error, "This van day could not be refreshed."));
         }
       })
-      .finally(() => { if (active) setDetailLoading(false); });
+      .finally(() => {
+        if (active && selectedDayRef.current === selectedDayId && isCurrentDetailRequest(selectedDayId, requestSequence)) {
+          setDetailLoading(false);
+        }
+      });
     return () => { active = false; controller.abort(); };
-  }, [applySnapshot, selectedDayId]);
+  }, [applySnapshot, beginDetailRequest, isCurrentDetailRequest, selectedDayId]);
 
   function selectDay(dayId: string) {
     selectedDayRef.current = dayId;
@@ -232,12 +254,20 @@ export function SupervisorVanDaysClient({ today }: { today: string }) {
 
   async function refreshAfterOperation(dayId: string, resetDraft: boolean, baseOverride?: VanDayRecord, writeSucceeded = true) {
     let snapshot: VanDayRecord & { availableStock: Array<{ productId: string; quantity: number }> };
+    let requestSequence: number | null = null;
     try {
       const base = baseOverride ?? recordRef.current.details[dayId] ?? recordRef.current.days.find((day) => day.id === dayId);
       if (!base) throw new Error("The van day could not be found.");
+      requestSequence = beginDetailRequest(dayId);
+      if (selectedDayRef.current === dayId) {
+        setDetailLoading(true);
+        setDetailError(null);
+      }
       snapshot = await getVanDaySnapshot(base);
+      if (!isCurrentDetailRequest(dayId, requestSequence)) return false;
       applySnapshot(snapshot, resetDraft);
     } catch {
+      if (requestSequence !== null && !isCurrentDetailRequest(dayId, requestSequence)) return false;
       setRefreshBlocked((previous) => new Set(previous).add(dayId));
       if (writeSucceeded && resetDraft) {
         resetDraftOnRefresh.current.add(dayId);
@@ -250,34 +280,64 @@ export function SupervisorVanDaysClient({ today }: { today: string }) {
           : "The change was rejected because the day changed. Your draft is preserved; refresh before reapplying it.",
       });
       return false;
+    } finally {
+      if (requestSequence !== null && selectedDayRef.current === dayId && isCurrentDetailRequest(dayId, requestSequence)) {
+        setDetailLoading(false);
+      }
     }
 
     await fetchDayPage(cursorRef.current, true);
     return true;
   }
 
-  async function refreshSelectedDay() {
+  const refreshSelectedDay = useCallback(async () => {
     if (!selectedDay) return;
+    const requestedDayId = selectedDay.id;
+    const requestSequence = beginDetailRequest(requestedDayId);
     setDetailLoading(true);
     setDetailError(null);
     try {
       const snapshot = await getVanDaySnapshot(selectedDay);
-      const shouldResetDraft = resetDraftOnRefresh.current.has(selectedDay.id);
+      if (selectedDayRef.current !== requestedDayId || !isCurrentDetailRequest(requestedDayId, requestSequence)) return;
+      const shouldResetDraft = resetDraftOnRefresh.current.has(requestedDayId);
       applySnapshot(snapshot, shouldResetDraft);
       setRefreshBlocked((previous) => {
         const next = new Set(previous);
-        next.delete(selectedDay.id);
+        next.delete(requestedDayId);
         return next;
       });
       if (shouldResetDraft) {
         setNotice({ variant: "success", title: "Saved state refreshed", message: "The latest saved van-day state is ready." });
       }
     } catch (error) {
+      if (selectedDayRef.current !== requestedDayId || !isCurrentDetailRequest(requestedDayId, requestSequence)) return;
       setDetailError(safeMessage(error, "This van day could not be refreshed."));
     } finally {
-      setDetailLoading(false);
+      if (selectedDayRef.current === requestedDayId && isCurrentDetailRequest(requestedDayId, requestSequence)) {
+        setDetailLoading(false);
+      }
     }
-  }
+  }, [applySnapshot, beginDetailRequest, isCurrentDetailRequest, selectedDay]);
+
+  useEffect(() => {
+    function refreshWhenWindowRegainsFocus() {
+      if (
+        document.visibilityState === "hidden" ||
+        detailLoading ||
+        busy ||
+        uncertain ||
+        operationLock.current ||
+        focusRefreshInFlight.current
+      ) {
+        return;
+      }
+      focusRefreshInFlight.current = true;
+      void refreshSelectedDay().finally(() => { focusRefreshInFlight.current = false; });
+    }
+
+    window.addEventListener("focus", refreshWhenWindowRegainsFocus);
+    return () => window.removeEventListener("focus", refreshWhenWindowRegainsFocus);
+  }, [busy, detailLoading, refreshSelectedDay, uncertain]);
 
   async function executeOperation(operation: Operation) {
     if (operationLock.current || (uncertain && operation !== uncertain)) return;
@@ -730,7 +790,7 @@ export function SupervisorVanDaysClient({ today }: { today: string }) {
                 ) : null}
                 {selectedDay.visits.length ? (
                   <ol className="mt-4 space-y-2">
-                    {selectedDay.visits.map((visit) => <li className="flex gap-3 rounded-lg border border-slate-200 p-3" key={visit.id}><span aria-label={`Stop ${visit.position}`} className="flex size-7 shrink-0 items-center justify-center rounded-full bg-blue-50 text-sm font-bold text-blue-800">{visit.position}</span><span className="min-w-0"><span className="block font-medium text-slate-900">{visit.customer.name}</span><span className="block text-sm text-slate-600">{visit.customer.location}</span></span></li>)}
+                    {selectedDay.visits.map((visit) => <li className="flex flex-wrap items-start gap-3 rounded-lg border border-slate-200 p-3" key={visit.id}><span aria-label={`Stop ${visit.position}`} className="flex size-7 shrink-0 items-center justify-center rounded-full bg-blue-50 text-sm font-bold text-blue-800">{visit.position}</span><span className="min-w-0 flex-1"><span className="block font-medium text-slate-900">{visit.customer.name}</span><span className="block text-sm text-slate-600">{visit.customer.location}</span>{selectedDay.state === "OPEN" && visit.invoice ? <Link aria-label={`Open invoice RB-${visit.invoice.number.padStart(6, "0")} for ${visit.customer.name}`} className="mt-2 inline-flex min-h-10 items-center rounded-lg px-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" href={`/supervisor/invoices/${visit.invoice.id}`}>Invoice RB-{visit.invoice.number.padStart(6, "0")}</Link> : null}</span></li>)}
                   </ol>
                 ) : <p className="mt-4 rounded-lg bg-slate-50 p-4 text-sm text-slate-600">No customer visits assigned. The van day may still be opened.</p>}
                 {hasMoreCustomers && selectedDay.state === "PREPARING" ? <Button className="mt-3" disabled={catalogLoading || busy} onClick={() => void loadMoreCatalog("customers")} size="sm" variant="secondary">Load more customers</Button> : null}

@@ -28,6 +28,7 @@ vi.mock("@/lib/auth/supabase-server", () => ({
 }));
 
 import { POST as correctInvoice } from "@/app/api/invoices/[id]/corrections/route";
+import { GET as getInvoiceDetails } from "@/app/api/invoices/[id]/route";
 import { POST as recordPayment } from "@/app/api/invoices/[id]/payments/route";
 import { POST as createCustomer } from "@/app/api/customers/route";
 import { GET as getOperation } from "@/app/api/operations/[key]/route";
@@ -184,6 +185,48 @@ describe.sequential("P-28 PostgreSQL permission integration", () => {
     );
     expect(response.status).toBe(404);
     expect(await body(response)).toMatchObject({ error: { code: "NOT_FOUND" } });
+    expect(await state()).toEqual(before);
+  });
+
+  it("enforces PostgreSQL invoice detail visibility for supervisors and drivers", async () => {
+    const before = await state();
+    setIntegrationActor(fixtures.supervisor);
+    const supervisorInvoiceA = await getInvoiceDetails(
+      new NextRequest(`${origin}/api/invoices/${invoiceA}`),
+      { params: Promise.resolve({ id: invoiceA }) },
+    );
+    expect(supervisorInvoiceA.status).toBe(200);
+    expect(await body(supervisorInvoiceA)).toMatchObject({ success: true, data: { invoice: { id: invoiceA } } });
+
+    const supervisorInvoiceB = await getInvoiceDetails(
+      new NextRequest(`${origin}/api/invoices/${invoiceB}`),
+      { params: Promise.resolve({ id: invoiceB }) },
+    );
+    expect(supervisorInvoiceB.status).toBe(200);
+    expect(await body(supervisorInvoiceB)).toMatchObject({ success: true, data: { invoice: { id: invoiceB } } });
+
+    setIntegrationActor(fixtures.driverA);
+    const ownInvoice = await getInvoiceDetails(
+      new NextRequest(`${origin}/api/invoices/${invoiceA}`),
+      { params: Promise.resolve({ id: invoiceA }) },
+    );
+    expect(ownInvoice.status).toBe(200);
+    expect(await body(ownInvoice)).toMatchObject({ success: true, data: { invoice: { id: invoiceA } } });
+
+    const wrongDay = await getInvoiceDetails(
+      new NextRequest(`${origin}/api/invoices/${invoiceB}`),
+      { params: Promise.resolve({ id: invoiceB }) },
+    );
+    expect(wrongDay.status).toBe(404);
+    expect(await body(wrongDay)).toMatchObject({ error: { code: "NOT_FOUND" } });
+
+    setIntegrationActor(inactiveSupervisor);
+    const inactive = await getInvoiceDetails(
+      new NextRequest(`${origin}/api/invoices/${invoiceA}`),
+      { params: Promise.resolve({ id: invoiceA }) },
+    );
+    expect(inactive.status).toBe(403);
+    expect(await body(inactive)).toMatchObject({ error: { code: "STAFF_PROFILE_INACTIVE" } });
     expect(await state()).toEqual(before);
   });
 

@@ -19,6 +19,11 @@ const { api } = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/api/supervisor-van-days", () => api);
+vi.mock("next/link", () => ({
+  default: ({ children, href, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => (
+    <a href={href} {...props}>{children}</a>
+  ),
+}));
 
 const dayId = "f1fd4d8c-5936-4ec5-9cc9-8d7906359b3d";
 const secondDayId = "f2fd4d8c-5936-4ec5-9cc9-8d7906359b3d";
@@ -33,6 +38,23 @@ function makeDay(id = dayId, vanCode = "VAN-A") {
   return {
     id, vanCode, businessDate: "2026-06-01", state: "PREPARING" as const, revision: 1,
     driver: { id: driverId, displayName: "Driver One" }, load: [], visits: [],
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
+function withStock(day: VanDayRecord) {
+  return {
+    ...day,
+    availableStock: day.load.map((item) => ({ productId: item.productId, quantity: item.quantity })),
   };
 }
 
@@ -99,6 +121,180 @@ afterEach(() => {
 });
 
 describe("SupervisorVanDaysClient", () => {
+  it("links an invoice from its visit only when the selected van day is open", async () => {
+    const invoiceId = "c4fd4d8c-5936-4ec5-9cc9-8d7906359b3d";
+    const withInvoice = {
+      ...makeDay(),
+      state: "OPEN" as const,
+      visits: [{
+        id: "c5fd4d8c-5936-4ec5-9cc9-8d7906359b3d",
+        position: 1,
+        customer: { id: customerId, name: customer.name, location: customer.location },
+        invoice: { id: invoiceId, number: "42" },
+      }, {
+        id: "c6fd4d8c-5936-4ec5-9cc9-8d7906359b3d",
+        position: 2,
+        customer: { id: secondCustomerId, name: secondCustomer.name, location: secondCustomer.location },
+        invoice: null,
+      }],
+    };
+    installApi([withInvoice]);
+    render(<SupervisorVanDaysClient today="2026-06-01" />);
+
+    expect(await screen.findByRole("link", { name: "Open invoice RB-000042 for Corner Shop" }))
+      .toHaveAttribute("href", `/supervisor/invoices/${invoiceId}`);
+    expect(screen.queryByRole("link", { name: /Open invoice .*Market Shop/ })).not.toBeInTheDocument();
+
+    installApi([{ ...withInvoice, state: "PREPARING" }]);
+    cleanup();
+    render(<SupervisorVanDaysClient today="2026-06-01" />);
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Open invoice RB-000042 for Corner Shop" })).not.toBeInTheDocument());
+  });
+
+  it("refreshes visit invoices when returning to the supervisor window", async () => {
+    const invoiceId = "c4fd4d8c-5936-4ec5-9cc9-8d7906359b3d";
+    const openDayWithoutInvoice = {
+      ...makeDay(),
+      state: "OPEN" as const,
+      visits: [{
+        id: "c5fd4d8c-5936-4ec5-9cc9-8d7906359b3d",
+        position: 1,
+        customer: { id: customerId, name: customer.name, location: customer.location },
+        invoice: null,
+      }, {
+        id: "c6fd4d8c-5936-4ec5-9cc9-8d7906359b3d",
+        position: 2,
+        customer: { id: secondCustomerId, name: secondCustomer.name, location: secondCustomer.location },
+        invoice: null,
+      }],
+    };
+    installApi([openDayWithoutInvoice]);
+    render(<SupervisorVanDaysClient today="2026-06-01" />);
+
+    expect(await screen.findByRole("heading", { name: "VAN-A" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Open invoice/ })).not.toBeInTheDocument();
+
+    currentDays = [{
+      ...openDayWithoutInvoice,
+      visits: [
+        { ...openDayWithoutInvoice.visits[0], invoice: { id: invoiceId, number: "42" } },
+        openDayWithoutInvoice.visits[1],
+      ],
+    }];
+    fireEvent(window, new Event("focus"));
+
+    expect(await screen.findByRole("link", { name: "Open invoice RB-000042 for Corner Shop" }))
+      .toHaveAttribute("href", `/supervisor/invoices/${invoiceId}`);
+    expect(screen.queryByRole("link", { name: /Open invoice .*Market Shop/ })).not.toBeInTheDocument();
+  });
+
+  it("ignores an older overlapping focus snapshot after a newer read finds an invoice", async () => {
+    const invoiceId = "c4fd4d8c-5936-4ec5-9cc9-8d7906359b3d";
+    const visit = {
+      id: "c5fd4d8c-5936-4ec5-9cc9-8d7906359b3d",
+      position: 1,
+      customer: { id: customerId, name: customer.name, location: customer.location },
+      invoice: null as { id: string; number: string } | null,
+    };
+    const openDayWithoutInvoice = { ...makeDay(), state: "OPEN" as const, visits: [visit] };
+    const secondDay = {
+      ...makeDay(secondDayId, "VAN-B"),
+      state: "OPEN" as const,
+      visits: [{
+        id: "c6fd4d8c-5936-4ec5-9cc9-8d7906359b3d",
+        position: 1,
+        customer: { id: secondCustomerId, name: secondCustomer.name, location: secondCustomer.location },
+        invoice: null,
+      }],
+    };
+    const olderFocusRead = deferred<ReturnType<typeof withStock>>();
+    installApi([openDayWithoutInvoice, secondDay]);
+    let firstDayRead = 0;
+    api.getVanDaySnapshot.mockImplementation(async (day: VanDayRecord) => {
+      if (day.id === dayId) {
+        firstDayRead += 1;
+        if (firstDayRead === 1) return withStock(openDayWithoutInvoice);
+        if (firstDayRead === 2) return olderFocusRead.promise;
+      }
+      return withStock(currentDays.find((item) => item.id === day.id) ?? day);
+    });
+    render(<SupervisorVanDaysClient today="2026-06-01" />);
+
+    await screen.findByRole("heading", { name: "VAN-A" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh van day" })).toBeEnabled());
+    fireEvent(window, new Event("focus"));
+    await waitFor(() => expect(api.getVanDaySnapshot).toHaveBeenCalledTimes(2));
+    fireEvent(window, new Event("focus"));
+    expect(api.getVanDaySnapshot).toHaveBeenCalledTimes(2);
+
+    const openDayWithInvoice = {
+      ...openDayWithoutInvoice,
+      visits: [{ ...visit, invoice: { id: invoiceId, number: "42" } }],
+    };
+    currentDays = [openDayWithInvoice, secondDay];
+    fireEvent.click(screen.getByRole("button", { name: /VAN-B/ }));
+    await screen.findByRole("heading", { name: "VAN-B" });
+    fireEvent.click(screen.getByRole("button", { name: /VAN-A/ }));
+    expect(await screen.findByRole("link", { name: "Open invoice RB-000042 for Corner Shop" }))
+      .toHaveAttribute("href", `/supervisor/invoices/${invoiceId}`);
+
+    await act(async () => { olderFocusRead.resolve(withStock(openDayWithoutInvoice)); });
+
+    expect(screen.getByRole("link", { name: "Open invoice RB-000042 for Corner Shop" }))
+      .toHaveAttribute("href", `/supervisor/invoices/${invoiceId}`);
+  });
+
+  it("ignores a failed focus read for a previously selected day", async () => {
+    const firstDay = {
+      ...makeDay(),
+      state: "OPEN" as const,
+      visits: [{
+        id: "c5fd4d8c-5936-4ec5-9cc9-8d7906359b3d",
+        position: 1,
+        customer: { id: customerId, name: customer.name, location: customer.location },
+        invoice: null,
+      }],
+    };
+    const secondDay = {
+      ...makeDay(secondDayId, "VAN-B"),
+      state: "OPEN" as const,
+      visits: [{
+        id: "c6fd4d8c-5936-4ec5-9cc9-8d7906359b3d",
+        position: 1,
+        customer: { id: secondCustomerId, name: secondCustomer.name, location: secondCustomer.location },
+        invoice: null,
+      }],
+    };
+    const olderFocusRead = deferred<ReturnType<typeof withStock>>();
+    installApi([firstDay, secondDay]);
+    let firstDayRead = 0;
+    api.getVanDaySnapshot.mockImplementation((day: VanDayRecord) => {
+      if (day.id === dayId) {
+        firstDayRead += 1;
+        return firstDayRead === 1 ? Promise.resolve(withStock(firstDay)) : olderFocusRead.promise;
+      }
+      return Promise.resolve(withStock(secondDay));
+    });
+    render(<SupervisorVanDaysClient today="2026-06-01" />);
+
+    await screen.findByRole("heading", { name: "VAN-A" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh van day" })).toBeEnabled());
+    fireEvent(window, new Event("focus"));
+    await waitFor(() => expect(api.getVanDaySnapshot).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole("button", { name: /VAN-B/ }));
+
+    expect(await screen.findByRole("heading", { name: "VAN-B" })).toBeInTheDocument();
+    expect(screen.getByText("Market Shop")).toBeInTheDocument();
+    expect(screen.queryByText("Corner Shop")).not.toBeInTheDocument();
+    await act(async () => { olderFocusRead.reject(new Error("stale read failed")); });
+
+    expect(screen.getByRole("heading", { name: "VAN-B" })).toBeInTheDocument();
+    expect(screen.getByText("Market Shop")).toBeInTheDocument();
+    expect(screen.queryByText("Corner Shop")).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Could not refresh van day" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refresh van day" })).toBeEnabled();
+  });
+
   it("shows empty and loading results when the supervisor has no van days", async () => {
     installApi([]);
     render(<SupervisorVanDaysClient today="2026-06-01" />);
