@@ -14,6 +14,7 @@ import {
   TableHead,
   TableHeaderCell,
   TableRow,
+  Textarea,
 } from "./index";
 
 afterEach(cleanup);
@@ -161,5 +162,16 @@ describe("Table scrolling", () => {
 
     const region = screen.getByRole("region", { name: "Stock list" });
     expect(region).toHaveAttribute("tabindex", "0");
+  });
+});
+
+describe("Textarea", () => {
+  it("links its label, hint and error for assistive technology", () => {
+    render(<Textarea error="Too short" hint="Where it is recorded" label="Source reference" />);
+
+    const field = screen.getByLabelText("Source reference");
+    expect(field.tagName).toBe("TEXTAREA");
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAccessibleDescription("Where it is recorded Too short");
   });
 });

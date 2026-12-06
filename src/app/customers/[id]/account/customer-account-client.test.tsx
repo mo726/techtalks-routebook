@@ -192,4 +192,73 @@ describe("CustomerAccountClient", () => {
 
     expect(await screen.findByText("No transactions yet")).toBeInTheDocument();
   });
+
+  describe("opening balance entry", () => {
+    const customerId = "22222222-2222-4222-8222-222222222222";
+    const unverified = {
+      openingBalanceCents: "0",
+      signedBalanceCents: "0",
+      invoices: [],
+      payments: [],
+      openingBalanceSource: null,
+      openingBalanceVerifiedBy: null,
+      openingBalanceVerifiedByName: null,
+      openingBalanceVerifiedAt: null,
+    };
+
+    it("offers supervisors the opening-balance form before the first invoice", async () => {
+      vi.spyOn(apiClient, "getCustomerAccount").mockResolvedValue({
+        success: true,
+        data: account(unverified),
+      });
+
+      render(<CustomerAccountClient customerId={customerId} role="SUPERVISOR" />);
+
+      expect(await screen.findByRole("link", { name: "Record opening balance" })).toHaveAttribute(
+        "href",
+        `/supervisor/customers/${customerId}/opening-balance`,
+      );
+    });
+
+    it.each([
+      ["the balance is already verified", {}],
+      ["the customer has an invoice", { openingBalanceVerifiedAt: null, openingBalanceSource: null }],
+      ["more invoices exist on a later page", { ...unverified, nextInvoiceCursor: "next" }],
+    ])("hides the form link when %s", async (_label, overrides) => {
+      vi.spyOn(apiClient, "getCustomerAccount").mockResolvedValue({
+        success: true,
+        data: account(overrides),
+      });
+
+      render(<CustomerAccountClient customerId={customerId} role="SUPERVISOR" />);
+
+      await screen.findByRole("heading", { name: "Cedar Market" });
+      expect(screen.queryByRole("link", { name: "Record opening balance" })).not.toBeInTheDocument();
+    });
+
+    it("never offers the form to drivers", async () => {
+      vi.spyOn(apiClient, "getCustomerAccount").mockResolvedValue({
+        success: true,
+        data: account(unverified),
+      });
+
+      render(<CustomerAccountClient customerId={customerId} role="DRIVER" />);
+
+      await screen.findByRole("heading", { name: "Cedar Market" });
+      expect(screen.queryByRole("link", { name: "Record opening balance" })).not.toBeInTheDocument();
+    });
+
+    it("confirms a newly recorded opening balance", async () => {
+      vi.spyOn(apiClient, "getCustomerAccount").mockResolvedValue({
+        success: true,
+        data: account(),
+      });
+
+      render(
+        <CustomerAccountClient customerId={customerId} openingBalanceRecorded role="SUPERVISOR" />,
+      );
+
+      expect(await screen.findByText("Opening balance recorded.")).toBeInTheDocument();
+    });
+  });
 });
