@@ -1,9 +1,15 @@
 import { z } from "zod";
 
-/** Signed decimal cents string; used for expected/counted/difference values. */
+/** Canonical signed decimal cents for response fields that may be negative. */
 export const reconciliationCentsSchema = z
   .string()
-  .regex(/^-?(0|[1-9]\d*)$/, "Amount must be a decimal integer string.");
+  .regex(/^-?(0|[1-9]\d*)$/, "Amount must be a decimal integer string.")
+  .refine((value) => value !== "-0", "Amount must use canonical zero.");
+
+/** Non-negative response amounts retain their decimal-string representation. */
+export const reconciliationNonNegativeCentsSchema = z
+  .string()
+  .regex(/^(0|[1-9]\d*)$/, "Amount must be a non-negative decimal integer string.");
 
 const vanDaySchema = z.object({
   id: z.uuid(),
@@ -16,12 +22,12 @@ const vanDaySchema = z.object({
 export const reconciliationCustomerSchema = z.object({
   customerId: z.uuid(),
   displayName: z.string(),
-  openingBalanceCents: reconciliationCentsSchema,
-  invoiceTotalCents: reconciliationCentsSchema,
-  paidCents: reconciliationCentsSchema,
+  openingBalanceCents: reconciliationNonNegativeCentsSchema,
+  invoiceTotalCents: reconciliationNonNegativeCentsSchema,
+  paidCents: reconciliationNonNegativeCentsSchema,
   signedBalanceCents: reconciliationCentsSchema,
-  invoiceOutstandingTotalCents: reconciliationCentsSchema,
-  excessPendingReviewTotalCents: reconciliationCentsSchema,
+  invoiceOutstandingTotalCents: reconciliationNonNegativeCentsSchema,
+  excessPendingReviewTotalCents: reconciliationNonNegativeCentsSchema,
   reviewRequired: z.boolean(),
 });
 
@@ -41,8 +47,8 @@ export const reconciliationPreviewResponseSchema = z.object({
   data: z.object({
     vanDay: vanDaySchema,
     status: z.enum(["PREVIEW", "SAVED"]),
-    expectedCashCents: reconciliationCentsSchema,
-    countedCashCents: reconciliationCentsSchema.nullable(),
+    expectedCashCents: reconciliationNonNegativeCentsSchema,
+    countedCashCents: reconciliationNonNegativeCentsSchema.nullable(),
     cashDifferenceCents: reconciliationCentsSchema.nullable(),
     products: z.array(reconciliationProductSchema),
     customers: z.array(reconciliationCustomerSchema),
@@ -55,8 +61,8 @@ export const closeDayResponseSchema = z.object({
   data: z.object({
     vanDay: vanDaySchema.extend({ state: z.literal("CLOSED") }),
     cash: z.object({
-      expectedCents: reconciliationCentsSchema,
-      countedCents: reconciliationCentsSchema,
+      expectedCents: reconciliationNonNegativeCentsSchema,
+      countedCents: reconciliationNonNegativeCentsSchema,
       differenceCents: reconciliationCentsSchema,
     }),
     products: z.array(
