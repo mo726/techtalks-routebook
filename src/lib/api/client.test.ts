@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ApiClientError,
+  getCustomerAccount,
   getInvoiceDetails,
   createDriverSale,
   getDriverStock,
@@ -48,6 +49,58 @@ describe("getDriverVisits", () => {
         headers: { Accept: "application/json" },
       }),
     );
+  });
+
+  describe("getCustomerAccount", () => {
+    const accountPayload = {
+      success: true,
+      data: {
+        customerName: "Cedar Market",
+        customerLocation: "Beirut",
+        openingBalanceCents: "3000",
+        signedBalanceCents: "3000",
+        invoiceOutstandingTotalCents: "0",
+        excessPendingReviewTotalCents: "0",
+        reviewRequired: false,
+        balanceLabel: null,
+        invoices: [],
+        nextInvoiceCursor: null,
+        payments: [],
+        nextPaymentCursor: null,
+        openingBalanceSource: "Verified paper ledger",
+        openingBalanceVerifiedBy: "99999999-9999-4999-8999-999999999999",
+        openingBalanceVerifiedByName: "Supervisor One",
+        openingBalanceVerifiedAt: "2026-11-20T09:00:00.000Z",
+      },
+    };
+
+    it("requests only the selected history cursor and validates the account response", async () => {
+      const fetcher = vi.fn(async () => Response.json(accountPayload));
+
+      await expect(
+        getCustomerAccount("22222222-2222-4222-8222-222222222222", {
+          invoiceCursor: "invoice-cursor",
+        }, fetcher),
+      ).resolves.toEqual(accountPayload);
+      expect(fetcher).toHaveBeenCalledWith(
+        "/api/customers/22222222-2222-4222-8222-222222222222/account?invoiceCursor=invoice-cursor",
+        expect.objectContaining({ method: "GET", cache: "no-store" }),
+      );
+    });
+
+    it("surfaces account 404 errors and rejects malformed responses", async () => {
+      const missing = vi.fn(async () =>
+        Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 }),
+      );
+      await expect(
+        getCustomerAccount("22222222-2222-4222-8222-222222222222", {}, missing),
+      ).rejects.toMatchObject({ status: 404, code: "NOT_FOUND" });
+
+      const malformed = vi.fn(async () => Response.json({ success: true, data: {} }));
+      await expect(
+        getCustomerAccount("22222222-2222-4222-8222-222222222222", {}, malformed),
+      ).rejects.toBeInstanceOf(ApiClientError);
+    });
   });
 
   describe("getDriverStock", () => {

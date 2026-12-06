@@ -35,10 +35,13 @@ const paymentSchema = z.object({
 const openingBalanceProvenanceSchema = z.object({
   openingBalanceSource: z.string().nullable(),
   openingBalanceVerifiedBy: z.uuid().nullable(),
+  openingBalanceVerifiedByName: z.string().nullable(),
   openingBalanceVerifiedAt: z.iso.datetime().nullable(),
 });
 
 export const customerAccountSchema = customerBalanceSchema.extend({
+  customerName: z.string(),
+  customerLocation: z.string(),
   openingBalanceCents: centsSchema,
   invoices: z.array(invoiceSchema),
   nextInvoiceCursor: z.string().nullable(),
