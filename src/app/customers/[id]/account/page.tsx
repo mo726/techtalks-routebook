@@ -9,9 +9,10 @@ export const metadata: Metadata = { title: "Customer account | RouteBook" };
 
 type PageProps = {
   params: Promise<{ id: string }>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 };
 
-export default async function CustomerAccountPage({ params }: PageProps) {
+export default async function CustomerAccountPage({ params, searchParams }: PageProps) {
   const profile = await getCurrentStaffProfile();
   if (!profile) redirect("/login");
 
@@ -25,7 +26,14 @@ export default async function CustomerAccountPage({ params }: PageProps) {
       activePath={profile.role === "SUPERVISOR" ? "/supervisor/customers" : "/driver/visits"}
       role={profile.role}
     >
-      <CustomerAccountClient customerId={id} role={profile.role} />
+      <CustomerAccountClient
+        customerId={id}
+        openingBalanceRecorded={
+          profile.role === "SUPERVISOR" &&
+          (await searchParams)?.openingBalance === "recorded"
+        }
+        role={profile.role}
+      />
     </RouteBookShell>
   );
 }
