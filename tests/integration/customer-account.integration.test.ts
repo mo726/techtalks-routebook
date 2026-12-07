@@ -7,14 +7,17 @@ import { GET as accountRoute } from "@/app/api/customers/[id]/account/route";
 import { GET as balanceRoute } from "@/app/api/customers/[id]/balance/route";
 import { POST as sell } from "@/app/api/driver/sales/route";
 import { POST as pay } from "@/app/api/invoices/[id]/payments/route";
+import { GET as reconciliationRoute } from "@/app/api/van-days/[id]/reconciliation/route";
 import {
   customerAccountResponseSchema,
   customerBalanceResponseSchema,
   type CustomerAccount,
 } from "@/lib/api/contracts/customer-account";
+import { reconciliationPreviewResponseSchema } from "@/lib/api/contracts/reconciliation";
 import { encodeCursor } from "@/lib/api/pagination";
 import type { StaffProfile, StaffRole } from "@/lib/auth/authorization";
 import { getCustomerAccount } from "@/lib/db/customer-account";
+import type { PaymentResponse } from "@/lib/payments/payment";
 import { createCsrfToken } from "@/lib/security/csrf";
 
 import { getIntegrationActor, setIntegrationActor } from "./auth-context";
@@ -82,6 +85,15 @@ async function balance(actor: StaffProfile = fixtures.supervisor) {
   return customerBalanceResponseSchema.parse(await json(await getReport("balance", { actor }))).data;
 }
 
+async function collectedCash() {
+  setIntegrationActor(fixtures.supervisor);
+  const id = fixtures.dayA;
+  const response = await reconciliationRoute(new Request(`${origin}/api/van-days/${id}/reconciliation`), {
+    params: Promise.resolve({ id }),
+  });
+  return reconciliationPreviewResponseSchema.parse(await json(response)).data.expectedCashCents;
+}
+
 function driverPost(path: string, body: object, key: string = randomUUID()) {
   setIntegrationActor(fixtures.driverA);
   const nonce = randomBytes(32).toString("hex");
@@ -108,10 +120,23 @@ async function recordSale() {
 }
 
 async function recordPayment(invoiceId: string, version: number, key: string = randomUUID()) {
-  await json(await pay(driverPost(`/api/invoices/${invoiceId}/payments`, {
+  const body = await json(await pay(driverPost(`/api/invoices/${invoiceId}/payments`, {
     amountCents: "1000",
     expectedInvoiceVersion: version,
   }, key), { params: Promise.resolve({ id: invoiceId }) }), 201);
+  return body as { success: true; data: PaymentResponse };
+}
+
+async function persistedPayments(invoiceId: string) {
+  const { rows } = await getAdminPool().query<Omit<CustomerAccount["payments"][number], "invoiceNumber">>(
+    `SELECT id, invoice_id AS "invoiceId", amount_cents::text AS "amountCents",
+            to_char(received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "receivedAt"
+       FROM routebook.payments
+      WHERE invoice_id = $1
+      ORDER BY received_at DESC, id DESC`,
+    [invoiceId],
+  );
+  return rows;
 }
 
 type HistorySeed = {
@@ -226,7 +251,8 @@ function assertTotals(
 
 describe("P-25 customer balances and account history on PostgreSQL", () => {
   it("traces opening debt, sale and two independent payments through both endpoints (T-15)", async () => {
-    await getAdminPool().query(
+    const admin = getAdminPool();
+    await admin.query(
       `UPDATE routebook.customers
           SET opening_balance_cents = 3000, opening_balance_source = 'Verified paper ledger',
               opening_balance_verified_by = $2, opening_balance_verified_at = $3
@@ -234,28 +260,39 @@ describe("P-25 customer balances and account history on PostgreSQL", () => {
       [fixtures.invoiceCustomer, fixtures.supervisor.id, verifiedAt],
     );
 
-    const opening = await account();
-    assertTotals(opening, "3000", "0");
-    assertTotals(await balance(), "3000", "0");
-    expect(opening).toMatchObject({
+    const openingDebt = {
       openingBalanceCents: "3000",
       openingBalanceSource: "Verified paper ledger",
       openingBalanceVerifiedBy: fixtures.supervisor.id,
       openingBalanceVerifiedAt: verifiedAt,
+    };
+    const opening = await account();
+    assertTotals(opening, "3000", "0");
+    assertTotals(await balance(), "3000", "0");
+    expect(opening).toMatchObject({
+      ...openingDebt,
       invoices: [],
       payments: [],
       nextInvoiceCursor: null,
       nextPaymentCursor: null,
     });
+    expect(await collectedCash()).toBe("0");
 
     const invoice = await recordSale();
+    const invoiceNumber = `RB-${invoice.number.padStart(6, "0")}`;
+    const { rows: [storedInvoice] } = await admin.query<{ createdAt: string }>(
+      `SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt"
+         FROM routebook.invoices WHERE id = $1`,
+      [invoice.id],
+    );
     const accountAfterSale = await account();
     assertTotals(accountAfterSale, "5000", "2000");
     assertTotals(await balance(), "5000", "2000");
+    expect(accountAfterSale).toMatchObject(openingDebt);
     expect(accountAfterSale.invoices).toEqual([{
       id: invoice.id,
-      invoiceNumber: `RB-${invoice.number.padStart(6, "0")}`,
-      createdAt: expect.any(String),
+      invoiceNumber,
+      createdAt: storedInvoice.createdAt,
       totalCents: "2000",
       paidCents: "0",
       balanceCents: "2000",
@@ -273,23 +310,53 @@ describe("P-25 customer balances and account history on PostgreSQL", () => {
     expect((await account()).payments).toEqual([]);
 
     const firstPaymentKey = randomUUID();
-    await recordPayment(invoice.id, 1, firstPaymentKey);
+    const firstPayment = await recordPayment(invoice.id, 1, firstPaymentKey);
     const partial = await account();
     assertTotals(partial, "4000", "1000");
     assertTotals(await balance(), "4000", "1000");
+    expect(partial).toMatchObject(openingDebt);
     expect(partial.invoices[0]).toMatchObject({ paidCents: "1000", outstandingCents: "1000" });
     expect(partial.payments).toHaveLength(1);
 
     const secondPaymentKey = randomUUID();
-    await recordPayment(invoice.id, 2, secondPaymentKey);
-    await recordPayment(invoice.id, 1, firstPaymentKey);
-    await recordPayment(invoice.id, 2, secondPaymentKey);
+    expect(secondPaymentKey).not.toBe(firstPaymentKey);
+    const secondVersion = firstPayment.data.invoiceVersion;
+    expect(secondVersion).toBe(2);
+    const secondPayment = await recordPayment(invoice.id, secondVersion, secondPaymentKey);
+
+    const beforeRetries = await account();
+    const balanceBeforeRetries = await balance();
+    const cashBeforeRetries = await collectedCash();
+    assertTotals(beforeRetries, "3000", "0");
+    assertTotals(balanceBeforeRetries, "3000", "0");
+    expect(beforeRetries).toMatchObject(openingDebt);
+    expect(cashBeforeRetries).toBe("2000");
+    const paymentsBeforeRetries = await persistedPayments(invoice.id);
+    expect(paymentsBeforeRetries.map(({ id }) => id).sort()).toEqual(
+      [firstPayment.data.paymentId, secondPayment.data.paymentId].sort(),
+    );
+    expect(beforeRetries.payments).toEqual(paymentsBeforeRetries.map((payment) => ({ ...payment, invoiceNumber })));
+
+    expect(await recordPayment(invoice.id, 1, firstPaymentKey)).toEqual(firstPayment);
+    expect(await recordPayment(invoice.id, secondVersion, secondPaymentKey)).toEqual(secondPayment);
+    expect(await persistedPayments(invoice.id)).toEqual(paymentsBeforeRetries);
+    expect(await account()).toEqual(beforeRetries);
+    expect(await balance()).toEqual(balanceBeforeRetries);
+    expect(await collectedCash()).toBe(cashBeforeRetries);
+
     const settled = await account({}, fixtures.driverA);
     assertTotals(settled, "3000", "0");
     assertTotals(await balance(fixtures.driverA), "3000", "0");
     expect(settled.openingBalanceCents).toBe("3000");
     expect(settled.invoices).toHaveLength(1);
-    expect(settled.invoices[0]).toMatchObject({ paidCents: "2000", outstandingCents: "0" });
+    expect(settled.invoices[0]).toMatchObject({
+      id: invoice.id,
+      invoiceNumber,
+      createdAt: storedInvoice.createdAt,
+      totalCents: "2000",
+      paidCents: "2000",
+      outstandingCents: "0",
+    });
     expect(settled.payments).toHaveLength(2);
     expect(new Set(settled.payments.map((payment) => payment.id)).size).toBe(2);
     for (const payment of settled.payments) {
