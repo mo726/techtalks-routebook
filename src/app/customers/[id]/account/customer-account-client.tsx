@@ -40,9 +40,11 @@ function getLoadError(error: unknown, role: StaffRole) {
 
 export function CustomerAccountClient({
   customerId,
+  openingBalanceRecorded = false,
   role,
 }: {
   customerId: string;
+  openingBalanceRecorded?: boolean;
   role: StaffRole;
 }) {
   const [state, setState] = useState<LoadState>({ status: "loading" });
@@ -129,6 +131,11 @@ export function CustomerAccountClient({
 
   const { account } = state;
   const hasTransactions = account.invoices.length > 0 || account.payments.length > 0;
+  // Opening debt can be recorded once, and only before the customer's first invoice.
+  const canRecordOpeningBalance =
+    !account.openingBalanceVerifiedAt &&
+    account.invoices.length === 0 &&
+    !account.nextInvoiceCursor;
   const summary = [
     { label: "Opening debt", value: formatMoney(account.openingBalanceCents) },
     { label: "Account balance", value: formatMoney(account.signedBalanceCents) },
@@ -146,11 +153,25 @@ export function CustomerAccountClient({
         <p className="mt-2 text-sm text-slate-600">{account.customerLocation}</p>
       </header>
 
+      {openingBalanceRecorded && (
+        <Alert variant="success">Opening balance recorded.</Alert>
+      )}
+
       {role === "SUPERVISOR" && (
         <section aria-labelledby="opening-balance-title" className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="font-semibold text-slate-950" id="opening-balance-title">
-            Opening balance verification
-          </h2>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <h2 className="font-semibold text-slate-950" id="opening-balance-title">
+              Opening balance verification
+            </h2>
+            {canRecordOpeningBalance && (
+              <Link
+                className="inline-flex min-h-10 items-center justify-center rounded-lg bg-blue-700 px-4 text-sm font-semibold text-white transition hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+                href={`/supervisor/customers/${encodeURIComponent(customerId)}/opening-balance`}
+              >
+                Record opening balance
+              </Link>
+            )}
+          </div>
           <dl className="mt-3 grid gap-3 text-sm sm:grid-cols-3">
             <div>
               <dt className="text-slate-500">Source</dt>

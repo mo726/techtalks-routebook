@@ -5,6 +5,7 @@ export type { ButtonSize, ButtonVariant } from "./button";
 export { EmptyState } from "./empty-state";
 export { ErrorState } from "./error-state";
 export { Input } from "./input";
+export { Textarea } from "./textarea";
 export { LoadingState } from "./loading-state";
 export {
   Table,
