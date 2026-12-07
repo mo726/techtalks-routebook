@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { POST as sell } from "@/app/api/driver/sales/route";
 import { POST as correct } from "@/app/api/invoices/[id]/corrections/route";
+import { GET as getInvoice } from "@/app/api/invoices/[id]/route";
 import { POST as pay } from "@/app/api/invoices/[id]/payments/route";
 import { GET as getReceipt } from "@/app/api/operations/[key]/route";
 import { POST as close } from "@/app/api/van-days/[id]/close/route";
@@ -15,6 +16,7 @@ import {
   reconciliationPreviewResponseSchema,
 } from "@/lib/api/contracts/reconciliation";
 import { customerAccountResponseSchema } from "@/lib/api/contracts/customer-account";
+import { invoiceDetailsResponseSchema } from "@/lib/api/contracts/invoice-details";
 import type { StaffProfile, StaffRole } from "@/lib/auth/authorization";
 import { closeVanDay, getReconciliation } from "@/lib/reconciliation/postgres-reconciliation";
 import { createCsrfToken } from "@/lib/security/csrf";
@@ -290,13 +292,50 @@ describe("P-29 invoice corrections on PostgreSQL", () => {
     const admin = getAdminPool();
     const invoiceId = await recordSale(fixtures.invoiceVisit, bottles, 20);
     await recordPayment(invoiceId, "2000", 1);
-    const { rows: [line] } = await admin.query<{ id: string }>(
-      "SELECT id FROM routebook.invoice_lines WHERE invoice_id = $1",
-      [invoiceId],
-    );
+
+    async function readInvoiceDetails() {
+      const response = await getInvoice(request(`/api/invoices/${invoiceId}`, fixtures.supervisor), context(invoiceId));
+      return invoiceDetailsResponseSchema.parse(await responseBody(response, 200)).data;
+    }
+
+    async function readPaymentRows() {
+      const { rows } = await admin.query(
+        `SELECT id, invoice_id, amount_cents::text AS amount_cents, received_by, received_at::text
+           FROM routebook.payments WHERE invoice_id = $1 ORDER BY id`,
+        [invoiceId],
+      );
+      return rows;
+    }
+
+    const paymentsBeforeCorrection = await readPaymentRows();
+    expect(paymentsBeforeCorrection).toMatchObject([{
+      id: expect.any(String),
+      invoice_id: invoiceId,
+      amount_cents: "2000",
+      received_by: fixtures.driverA.id,
+      received_at: expect.any(String),
+    }]);
+    const invoiceBeforeCorrection = await readInvoiceDetails();
+    expect(invoiceBeforeCorrection).toMatchObject({
+      vanDay: { state: "OPEN" },
+      lines: [{ quantity: 20, unitPriceCents: "100", lineTotalCents: "2000" }],
+      totals: {
+        totalCents: "2000", paidCents: "2000", outstandingCents: "0", excessPaymentCents: "0", reviewRequired: false,
+      },
+    });
+    const previewBeforeCorrection = await readPreview();
+    expect(previewBeforeCorrection).toMatchObject({
+      expectedCashCents: "2000",
+      reviewRequired: false,
+      products: [{ productId: bottles, openingQuantity: 100, soldQuantity: 20, expectedQuantity: 80 }],
+    });
+    expect(previewBeforeCorrection.customers).toContainEqual(expect.objectContaining({
+      customerId: fixtures.invoiceCustomer, openingBalanceCents: "0", signedBalanceCents: "0",
+    }));
+
     const reason = "Correct the overstated delivered quantity";
     const input = {
-      lineId: line.id,
+      lineId: invoiceBeforeCorrection.lines[0].id,
       newQuantity: 15,
       expectedInvoiceVersion: 2,
       reason,
@@ -359,12 +398,10 @@ describe("P-29 invoice corrections on PostgreSQL", () => {
       correction_count: 1,
       available_quantity: "85",
     }]);
-    const paymentsAfterCorrection = (await admin.query(
-      "SELECT id, amount_cents::text AS amount_cents, received_by FROM routebook.payments WHERE invoice_id = $1 ORDER BY id",
-      [invoiceId],
-    )).rows;
+    const paymentsAfterCorrection = await readPaymentRows();
     expect(paymentsAfterCorrection).toHaveLength(1);
     expect(paymentsAfterCorrection[0]).toMatchObject({ amount_cents: "2000", received_by: fixtures.driverA.id });
+    expect(paymentsAfterCorrection).toEqual(paymentsBeforeCorrection);
     const history = (await admin.query(
       `SELECT actor_id, old_qty, new_qty, reason, resulting_version
          FROM routebook.invoice_corrections WHERE invoice_id = $1`,
@@ -377,8 +414,19 @@ describe("P-29 invoice corrections on PostgreSQL", () => {
       reason,
       resulting_version: 3,
     }]);
+    const invoiceAfterCorrection = await readInvoiceDetails();
+    expect(invoiceAfterCorrection).toMatchObject({
+      invoice: { id: invoiceId, version: 3 },
+      lines: [{ id: input.lineId, quantity: 15, unitPriceCents: "100", lineTotalCents: "1500" }],
+      totals: {
+        totalCents: "1500", paidCents: "2000", outstandingCents: "0", excessPaymentCents: "500", reviewRequired: true,
+      },
+      corrections: [{ oldQuantity: 20, newQuantity: 15, reason }],
+    });
+    expect(invoiceAfterCorrection.payments).toEqual(invoiceBeforeCorrection.payments);
     const accountAfterCorrection = await readCustomerAccount();
     expect(accountAfterCorrection).toMatchObject({
+      openingBalanceCents: "0",
       signedBalanceCents: "-500",
       invoiceOutstandingTotalCents: "0",
       excessPendingReviewTotalCents: "500",
@@ -392,8 +440,25 @@ describe("P-29 invoice corrections on PostgreSQL", () => {
         excessPaymentCents: "500",
         reviewRequired: true,
       })],
-      payments: [expect.objectContaining({ invoiceId, amountCents: "2000" })],
+      payments: [expect.objectContaining({ id: paymentsBeforeCorrection[0].id, invoiceId, amountCents: "2000" })],
     });
+    const previewAfterCorrection = await readPreview();
+    expect(previewAfterCorrection).toMatchObject({
+      status: "PREVIEW",
+      expectedCashCents: "2000",
+      reviewRequired: true,
+      products: [{ productId: bottles, openingQuantity: 100, soldQuantity: 15, expectedQuantity: 85 }],
+    });
+    expect(previewAfterCorrection.customers).toContainEqual(expect.objectContaining({
+      customerId: fixtures.invoiceCustomer,
+      openingBalanceCents: "0",
+      invoiceTotalCents: "1500",
+      paidCents: "2000",
+      signedBalanceCents: "-500",
+      invoiceOutstandingTotalCents: "0",
+      excessPendingReviewTotalCents: "500",
+      reviewRequired: true,
+    }));
 
     const retryResponse = await correct(
       request(`/api/invoices/${invoiceId}/corrections`, fixtures.supervisor, input, key),
@@ -401,15 +466,14 @@ describe("P-29 invoice corrections on PostgreSQL", () => {
     );
     expect(await responseBody(retryResponse, 200)).toEqual(firstBody);
     expect(await snapshot()).toEqual(stateAfterCorrection);
-    expect((await admin.query(
-      "SELECT id, amount_cents::text AS amount_cents, received_by FROM routebook.payments WHERE invoice_id = $1 ORDER BY id",
-      [invoiceId],
-    )).rows).toEqual(paymentsAfterCorrection);
+    expect(await readPaymentRows()).toEqual(paymentsAfterCorrection);
     expect((await admin.query(
       "SELECT actor_id, old_qty, new_qty, reason, resulting_version FROM routebook.invoice_corrections WHERE invoice_id = $1",
       [invoiceId],
     )).rows).toEqual(history);
+    expect(await readInvoiceDetails()).toEqual(invoiceAfterCorrection);
     expect(await readCustomerAccount()).toEqual(accountAfterCorrection);
+    expect(await readPreview()).toEqual(previewAfterCorrection);
 
     const receiptContext = { params: Promise.resolve({ key }) };
     const otherActorReceipt = await getReceipt(request(`/api/operations/${key}`, fixtures.driverB), receiptContext);
@@ -421,6 +485,31 @@ describe("P-29 invoice corrections on PostgreSQL", () => {
       success: true,
       data: { requestKey: key, methodRoute: "POST /api/invoices/{id}/corrections", originalStatus: 200, originalResponse: firstBody },
     });
+
+    await responseBody(await submitClose({
+      expectedRevision: previewAfterCorrection.vanDay.revision,
+      countedCashCents: "2000",
+      counts: [{ productId: bottles, countedQuantity: 85 }],
+    }), 201);
+    const saved = await readPreview();
+    expect(saved).toMatchObject({
+      vanDay: { id: fixtures.dayA, state: "CLOSED" },
+      status: "SAVED",
+      expectedCashCents: "2000",
+      countedCashCents: "2000",
+      cashDifferenceCents: "0",
+      reviewRequired: true,
+      products: [{
+        productId: bottles, openingQuantity: 100, soldQuantity: 15, expectedQuantity: 85, countedQuantity: 85, differenceQuantity: 0,
+      }],
+    });
+    expect(saved.customers).toEqual(previewAfterCorrection.customers);
+    expect(await readCustomerAccount()).toEqual(accountAfterCorrection);
+    expect(await readInvoiceDetails()).toEqual({
+      ...invoiceAfterCorrection,
+      vanDay: { ...invoiceAfterCorrection.vanDay, state: "CLOSED" },
+    });
+    expect(await readPaymentRows()).toEqual(paymentsBeforeCorrection);
   });
 });
 
