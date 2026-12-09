@@ -188,6 +188,25 @@ function parsePendingSale(value: unknown): PendingSale | null {
   };
 }
 
+const INVALID_SALE_RECOVERY_MESSAGE =
+  "A saved sale request could not be read. Do not create another sale until this request is reviewed.";
+
+function readSaleRecovery(): { request: PendingSale | null; blocked: boolean } {
+  if (typeof window === "undefined") return { request: null, blocked: false };
+
+  try {
+    const saved = window.localStorage.getItem(SALE_STORAGE_KEY);
+    if (saved === null) return { request: null, blocked: false };
+
+    const request = parsePendingSale(JSON.parse(saved));
+    return request
+      ? { request, blocked: false }
+      : { request: null, blocked: true };
+  } catch {
+    return { request: null, blocked: true };
+  }
+}
+
 function parseSaleConfirmation(
   value: unknown,
   request: PendingSale,
@@ -443,7 +462,6 @@ if (!isValidPaymentResponse(response, request)) {
 
 finishPayment();
 
-        finishPayment();
       } catch (error) {
         if (isUncertainPaymentError(error)) {
           setPendingRequest(request);
@@ -465,7 +483,7 @@ finishPayment();
         );
       }
     },
-    [invoice.id, finishPayment],
+    [invoice.id, finishPayment, verifyPayment],
   );
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -624,19 +642,38 @@ finishPayment();
 }
 
 export function DriverVisitsClient() {
+  const [initialSaleRecovery] = useState(readSaleRecovery);
   const [state, setState] = useState<LoadState>({
     status: "loading",
   });
 
   const [reloadKey, setReloadKey] = useState(0);
-  const [activeVisitId, setActiveVisitId] = useState<string | null>(null);
-  const [selectedProductId, setSelectedProductId] = useState("");
-  const [quantity, setQuantity] = useState("1");
-  const [submitting, setSubmitting] = useState(false);
-  const [saleMessage, setSaleMessage] = useState("");
+  const [activeVisitId, setActiveVisitId] = useState<string | null>(
+    initialSaleRecovery.request?.visitId ?? null,
+  );
+  const [selectedProductId, setSelectedProductId] = useState(
+    initialSaleRecovery.request?.productId ?? "",
+  );
+  const [quantity, setQuantity] = useState(
+    String(initialSaleRecovery.request?.quantity ?? 1),
+  );
+  const [submitting, setSubmitting] = useState(
+    initialSaleRecovery.request !== null,
+  );
+  const [saleMessage, setSaleMessage] = useState(
+    initialSaleRecovery.blocked
+      ? INVALID_SALE_RECOVERY_MESSAGE
+      : initialSaleRecovery.request
+        ? "Verifying the original sale..."
+        : "",
+  );
 
-  const [pendingSale, setPendingSale] = useState<PendingSale | null>(null);
-  const [saleRecoveryBlocked, setSaleRecoveryBlocked] = useState(false);
+  const [pendingSale, setPendingSale] = useState<PendingSale | null>(
+    initialSaleRecovery.request,
+  );
+  const [saleRecoveryBlocked, setSaleRecoveryBlocked] = useState(
+    initialSaleRecovery.blocked,
+  );
 
   const finishSale = useCallback((confirmation: SaleConfirmation) => {
     try {
@@ -660,9 +697,6 @@ export function DriverVisitsClient() {
 
   const verifySale = useCallback(
     async (request: PendingSale) => {
-      setSubmitting(true);
-      setSaleMessage("Verifying the original sale...");
-
       try {
         const receipt = await getOperationReceipt(request.requestKey);
 
@@ -707,8 +741,6 @@ export function DriverVisitsClient() {
             "The sale status could not be verified. Keep this request and try checking again.",
           );
         }
-      } finally {
-        setSubmitting(false);
       }
     },
     [finishSale],
@@ -743,6 +775,7 @@ export function DriverVisitsClient() {
 
         if (uncertain) {
           setPendingSale(request);
+          setSaleMessage("Verifying the original sale...");
           await verifySale(request);
           return;
         }
@@ -775,35 +808,17 @@ export function DriverVisitsClient() {
   );
 
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem(SALE_STORAGE_KEY);
+    const request = initialSaleRecovery.request;
+    if (!request) return;
 
-      if (!saved) return;
+    const timeout = window.setTimeout(() => {
+      void verifySale(request).finally(() => {
+        setSubmitting(false);
+      });
+    }, 0);
 
-      const parsed: unknown = JSON.parse(saved);
-      const request = parsePendingSale(parsed);
-
-      if (!request) {
-        setSaleRecoveryBlocked(true);
-        setSaleMessage(
-          "A saved sale request could not be read. Do not create another sale until this request is reviewed.",
-        );
-        return;
-      }
-
-      setPendingSale(request);
-      setActiveVisitId(request.visitId);
-      setSelectedProductId(request.productId);
-      setQuantity(String(request.quantity));
-
-      void verifySale(request);
-    } catch {
-      setSaleRecoveryBlocked(true);
-      setSaleMessage(
-        "A saved sale request could not be read. Do not create another sale until this request is reviewed.",
-      );
-    }
-  }, [verifySale]);
+    return () => window.clearTimeout(timeout);
+  }, [initialSaleRecovery, verifySale]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -959,7 +974,11 @@ export function DriverVisitsClient() {
                 type="button"
                 disabled={submitting}
                 onClick={() => {
-                  void verifySale(pendingSale);
+                  setSubmitting(true);
+                  setSaleMessage("Verifying the original sale...");
+                  void verifySale(pendingSale).finally(() => {
+                    setSubmitting(false);
+                  });
                 }}
               >
                 Check sale status
