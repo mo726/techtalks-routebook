@@ -22,6 +22,8 @@ const driver = {
 const visitId = "22222222-2222-4222-8222-222222222222";
 const productId = "33333333-3333-4333-8333-333333333333";
 const requestKey = "44444444-4444-4444-8444-444444444444";
+const dayId = "55555555-5555-4555-8555-555555555555";
+const invoiceId = "66666666-6666-4666-8666-666666666666";
 
 function request(body: unknown = { visitId, productId, quantity: 3 }, key: string | null = requestKey) {
   const headers = new Headers({
@@ -37,6 +39,44 @@ function request(body: unknown = { visitId, productId, quantity: 3 }, key: strin
   });
 }
 
+function mockOpenVanDay(openingQuantity: number, soldQuantity: number) {
+  const query = vi.fn(async (sql: string) => {
+    if (sql.includes("SELECT visit.day_id")) return { rows: [{ day_id: dayId }], rowCount: 1 };
+    if (sql.includes("SELECT 1") && sql.includes("routebook.visits")) return { rows: [{}], rowCount: 1 };
+    if (sql.includes("FROM routebook.invoices WHERE visit_id")) return { rows: [], rowCount: 0 };
+    if (sql.includes("SELECT product.id")) {
+      return {
+        rows: [{
+          id: productId,
+          price_cents: "125",
+          opening_quantity: String(openingQuantity),
+          sold_quantity: String(soldQuantity),
+        }],
+        rowCount: 1,
+      };
+    }
+    if (sql.includes("INSERT INTO routebook.invoices")) {
+      return { rows: [{ id: invoiceId, number: "12" }], rowCount: 1 };
+    }
+    return { rows: [], rowCount: 1 };
+  });
+
+  vi.mocked(runVanDayOperation).mockImplementationOnce(async (options) => {
+    const client = { query } as unknown as PoolClient;
+    if (!options.resource) throw new Error("A visit resource is required.");
+    const resolvedDayId = await options.resource.resolveVanDayId(client, options.resource.id);
+    const context = {
+      client,
+      vanDay: { id: resolvedDayId, state: "OPEN" as const, revision: 1 },
+    };
+    await options.authorize({ ...context, replayed: false });
+    const outcome = await options.execute(context);
+    return { ...outcome, replayed: false };
+  });
+
+  return query;
+}
+
 describe("POST /api/driver/sales", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -44,41 +84,14 @@ describe("POST /api/driver/sales", () => {
   });
 
   it("resolves the van day under a customer lock, writes a priced invoice, and records the day revision", async () => {
-    const queries: string[] = [];
-    const query = vi.fn(async (sql: string) => {
-      queries.push(sql);
-      if (sql.includes("SELECT visit.day_id")) return { rows: [{ day_id: "55555555-5555-4555-8555-555555555555" }], rowCount: 1 };
-      if (sql.includes("SELECT 1") && sql.includes("routebook.visits")) return { rows: [{}], rowCount: 1 };
-      if (sql.includes("FROM routebook.invoices WHERE visit_id")) return { rows: [], rowCount: 0 };
-      if (sql.includes("SELECT product.id")) {
-        return { rows: [{ id: productId, price_cents: "125", opening_quantity: "10", sold_quantity: "2" }], rowCount: 1 };
-      }
-      if (sql.includes("INSERT INTO routebook.invoices")) {
-        return { rows: [{ id: "66666666-6666-4666-8666-666666666666", number: "12" }], rowCount: 1 };
-      }
-      return { rows: [], rowCount: 1 };
-    });
-
-    vi.mocked(runVanDayOperation).mockImplementation(async (options) => {
-      const client = { query } as unknown as PoolClient;
-      if (!options.resource) throw new Error("A visit resource is required.");
-      const dayId = await options.resource.resolveVanDayId(client, options.resource.id);
-      const context = {
-        client,
-        vanDay: { id: dayId, state: "OPEN" as const, revision: 1 },
-      };
-      await options.authorize({ ...context, replayed: false });
-      const outcome = await options.execute(context);
-      return { ...outcome, replayed: false };
-    });
-
+    const query = mockOpenVanDay(10, 2);
     const response = await POST(request());
 
     expect(response.status).toBe(201);
     await expect(response.json()).resolves.toEqual({
       success: true,
       data: {
-        invoice: { id: "66666666-6666-4666-8666-666666666666", number: "12" },
+        invoice: { id: invoiceId, number: "12" },
         sale: { productId, quantity: 3, unitPriceCents: 125, totalCents: 375 },
       },
     });
@@ -90,8 +103,49 @@ describe("POST /api/driver/sales", () => {
         requestBody: { productId, quantity: 3 },
       }),
     );
-    expect(queries[0]).toContain("FOR NO KEY UPDATE OF customer");
-    expect(queries.some((sql) => sql.includes("UPDATE routebook.van_days SET revision = revision + 1"))).toBe(true);
+    expect(query.mock.calls[0][0]).toContain("FOR NO KEY UPDATE OF customer");
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining("UPDATE routebook.van_days SET revision = revision + 1"),
+      [dayId],
+    );
+  });
+
+  it("rejects 101 bottles with 100 available before issuing any sale writes (T-02)", async () => {
+    const query = mockOpenVanDay(100, 0);
+    const response = await POST(request({ visitId, productId, quantity: 101 }));
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({
+      success: false,
+      error: { code: "INSUFFICIENT_STOCK", message: "Insufficient stock. Available quantity: 100." },
+    });
+    expect(query).not.toHaveBeenCalledWith(expect.stringMatching(/^\s*(INSERT|UPDATE|DELETE)\b/), expect.any(Array));
+  });
+
+  it("sells exactly the 100 available bottles (T-02)", async () => {
+    const query = mockOpenVanDay(100, 0);
+    const response = await POST(request({ visitId, productId, quantity: 100 }));
+
+    expect(response.status).toBe(201);
+    await expect(response.json()).resolves.toMatchObject({
+      success: true,
+      data: { sale: { productId, quantity: 100, unitPriceCents: 125, totalCents: 12500 } },
+    });
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining("INSERT INTO routebook.invoice_lines"),
+      [invoiceId, productId, 100, "125"],
+    );
+  });
+
+  it.each([0, -1])("rejects quantity %i before starting a transaction (T-02)", async (quantity) => {
+    const response = await POST(request({ visitId, productId, quantity }));
+
+    expect(response.status).toBe(422);
+    await expect(response.json()).resolves.toMatchObject({
+      success: false,
+      error: { code: "INVALID_REQUEST" },
+    });
+    expect(runVanDayOperation).not.toHaveBeenCalled();
   });
 
   it("rejects a missing idempotency key before starting a transaction", async () => {
