@@ -208,3 +208,10 @@ npm run lint
 npm run typecheck
 npm run build
 ```
+
+## Continuous integration
+
+GitHub Actions runs lint, type checking, unit and component tests, and a production build for
+pull requests targeting `main` and pushes to `main`. A separate job starts a disposable PostgreSQL
+17 database, applies the migrations, and runs the PostgreSQL integration tests. Both jobs use only
+throwaway test values and no Supabase service-role key.
