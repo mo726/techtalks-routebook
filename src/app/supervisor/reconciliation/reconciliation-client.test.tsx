@@ -268,6 +268,304 @@ describe("supervisor reconciliation screen", () => {
     expect(await screen.findByRole("heading", { name: "VAN-B" })).toBeInTheDocument();
   });
 
+  it("requires a choice before switching days with unsaved counts", async () => {
+    installApi([makeDay(), makeDay(otherDayId, "VAN-B")]);
+    renderScreen();
+    await waitForOpenPreview();
+    fireEvent.change(screen.getByLabelText("Counted quantity for Water"), { target: { value: "84" } });
+    fireEvent.change(screen.getByLabelText("Counted cash (dollars)"), { target: { value: "13" } });
+
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: otherDayId } });
+
+    expect(await screen.findByRole("heading", { name: "Unsaved counts for VAN-A" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Van day")).toHaveValue(dayId);
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("84");
+    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("13");
+    expect(api.getVanDayReconciliation).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Unsaved counts for VAN-A" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Continue editing" }));
+    expect(screen.getByLabelText("Van day")).toHaveValue(dayId);
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("84");
+    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("13");
+    expect(document.activeElement).toBe(screen.getByLabelText("Van day"));
+  });
+
+  it("switches immediately when no count values have been entered", async () => {
+    installApi([makeDay(), makeDay(otherDayId, "VAN-B")]);
+    renderScreen();
+    await waitForOpenPreview();
+
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: otherDayId } });
+
+    expect(await screen.findByRole("heading", { name: "VAN-B" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Unsaved counts for VAN-A" })).not.toBeInTheDocument();
+  });
+
+  it("keeps a draft for its day and restores it only when returning to that day", async () => {
+    installApi([makeDay(), makeDay(otherDayId, "VAN-B")]);
+    renderScreen();
+    await waitForOpenPreview();
+    fireEvent.change(screen.getByLabelText("Counted quantity for Water"), { target: { value: "84" } });
+    fireEvent.change(screen.getByLabelText("Counted cash (dollars)"), { target: { value: "13" } });
+
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: otherDayId } });
+    fireEvent.click(await screen.findByRole("button", { name: "Keep draft and switch day" }));
+    await screen.findByRole("heading", { name: "VAN-B" });
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("");
+    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("");
+
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: dayId } });
+    await screen.findByRole("heading", { name: "VAN-A" });
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("84");
+    expect(screen.getByLabelText("Counted quantity for Juice")).toHaveValue("");
+    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("13");
+  });
+
+  it("discards only the selected day's draft when requested", async () => {
+    installApi([makeDay(), makeDay(otherDayId, "VAN-B")]);
+    renderScreen();
+    await waitForOpenPreview();
+    fireEvent.change(screen.getByLabelText("Counted quantity for Water"), { target: { value: "84" } });
+    fireEvent.change(screen.getByLabelText("Counted cash (dollars)"), { target: { value: "13" } });
+
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: otherDayId } });
+    fireEvent.click(await screen.findByRole("button", { name: "Discard draft and switch day" }));
+    await screen.findByRole("heading", { name: "VAN-B" });
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: dayId } });
+    await screen.findByRole("heading", { name: "VAN-A" });
+
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("");
+    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("");
+  });
+
+  it("preserves explicit zero and invalid raw entries in a kept draft", async () => {
+    installApi([makeDay(), makeDay(otherDayId, "VAN-B")]);
+    renderScreen();
+    await waitForOpenPreview();
+    fireEvent.change(screen.getByLabelText("Counted quantity for Water"), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText("Counted quantity for Juice"), { target: { value: "1.5" } });
+    fireEvent.change(screen.getByLabelText("Counted cash (dollars)"), { target: { value: "0" } });
+
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: otherDayId } });
+    fireEvent.click(await screen.findByRole("button", { name: "Keep draft and switch day" }));
+    await screen.findByRole("heading", { name: "VAN-B" });
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("");
+
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: dayId } });
+    await screen.findByRole("heading", { name: "VAN-A" });
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("0");
+    expect(screen.getByLabelText("Counted quantity for Juice")).toHaveValue("1.5");
+    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("0");
+  });
+
+  it("does not restore a kept draft when the van-day revision changed", async () => {
+    installApi([makeDay(), makeDay(otherDayId, "VAN-B")]);
+    let dayAReads = 0;
+    api.getVanDayReconciliation.mockImplementation(async (id: string) => {
+      if (id === dayId) {
+        dayAReads += 1;
+        return openPreview(dayId, dayAReads === 1 ? 3 : 4);
+      }
+      return openPreview(id);
+    });
+    renderScreen();
+    await waitForOpenPreview();
+    fireEvent.change(screen.getByLabelText("Counted quantity for Water"), { target: { value: "84" } });
+    fireEvent.change(screen.getByLabelText("Counted cash (dollars)"), { target: { value: "13" } });
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: otherDayId } });
+    fireEvent.click(await screen.findByRole("button", { name: "Keep draft and switch day" }));
+    await screen.findByRole("heading", { name: "VAN-B" });
+
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: dayId } });
+    await screen.findByRole("heading", { name: "VAN-A" });
+
+    expect(await screen.findByText("Saved counts are outdated")).toBeInTheDocument();
+    expect(screen.getByText(/revision 3; this day is now revision 4/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("");
+    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("");
+
+    fireEvent.click(screen.getByRole("button", { name: "Review closing" }));
+    expect(await screen.findAllByText("Enter a whole number from 0 to 1,000,000.")).toHaveLength(2);
+    expect(screen.getByText("Enter the counted cash amount, including zero if none was collected.")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /Close VAN-A permanently/ })).not.toBeInTheDocument();
+  });
+
+  it("does not restore a kept draft when the loaded product set changed", async () => {
+    installApi([makeDay(), makeDay(otherDayId, "VAN-B")]);
+    let dayAReads = 0;
+    api.getVanDayReconciliation.mockImplementation(async (id: string) => {
+      if (id === dayId) {
+        dayAReads += 1;
+        return openPreview(dayId, 3, "OPEN", dayAReads === 1 ? products : [products[0]!]);
+      }
+      return openPreview(id);
+    });
+    renderScreen();
+    await waitForOpenPreview();
+    fireEvent.change(screen.getByLabelText("Counted quantity for Water"), { target: { value: "84" } });
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: otherDayId } });
+    fireEvent.click(await screen.findByRole("button", { name: "Keep draft and switch day" }));
+    await screen.findByRole("heading", { name: "VAN-B" });
+
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: dayId } });
+    await screen.findByRole("heading", { name: "VAN-A" });
+
+    expect(await screen.findByText("Saved counts are outdated")).toBeInTheDocument();
+    expect(screen.getByText(/set of loaded products changed/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("");
+    expect(screen.queryByLabelText("Counted quantity for Juice")).not.toBeInTheDocument();
+  });
+
+  it("shows the authoritative CLOSED snapshot instead of restoring a retained draft", async () => {
+    installApi([makeDay(), makeDay(otherDayId, "VAN-B")]);
+    let dayAReads = 0;
+    api.getVanDayReconciliation.mockImplementation(async (id: string) => {
+      if (id === dayId) {
+        dayAReads += 1;
+        return dayAReads === 1 ? openPreview(dayId) : closedPreview(dayId, 4, 85, 0, "1500", "0");
+      }
+      return openPreview(id);
+    });
+    renderScreen();
+    await waitForOpenPreview();
+    fireEvent.change(screen.getByLabelText("Counted quantity for Water"), { target: { value: "84" } });
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: otherDayId } });
+    fireEvent.click(await screen.findByRole("button", { name: "Keep draft and switch day" }));
+    await screen.findByRole("heading", { name: "VAN-B" });
+
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: dayId } });
+
+    expect(await screen.findByText("CLOSED · saved")).toBeInTheDocument();
+    expect(screen.getByText("Counted: 85")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Counted quantity for Water")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Counted cash (dollars)")).not.toBeInTheDocument();
+  });
+
+  it("restores a matching draft after a failed preview is retried", async () => {
+    installApi([makeDay(), makeDay(otherDayId, "VAN-B")]);
+    let dayAReads = 0;
+    api.getVanDayReconciliation.mockImplementation(async (id: string) => {
+      if (id === dayId) {
+        dayAReads += 1;
+        if (dayAReads === 2) throw new ApiClientError("Unavailable", 503, "TEMPORARY");
+      }
+      return openPreview(id);
+    });
+    renderScreen();
+    await waitForOpenPreview();
+    fireEvent.change(screen.getByLabelText("Counted quantity for Water"), { target: { value: "84" } });
+    fireEvent.change(screen.getByLabelText("Counted cash (dollars)"), { target: { value: "13" } });
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: otherDayId } });
+    fireEvent.click(await screen.findByRole("button", { name: "Keep draft and switch day" }));
+    await screen.findByRole("heading", { name: "VAN-B" });
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: dayId } });
+    await screen.findByText("Reconciliation unavailable");
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
+    await screen.findByRole("heading", { name: "VAN-A" });
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("84");
+    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("13");
+  });
+
+  it("does not restore one supervisor's draft into another supervisor's view", async () => {
+    installApi([makeDay(), makeDay(otherDayId, "VAN-B")]);
+    const view = renderScreen();
+    await waitForOpenPreview();
+    fireEvent.change(screen.getByLabelText("Counted quantity for Water"), { target: { value: "84" } });
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: otherDayId } });
+    fireEvent.click(await screen.findByRole("button", { name: "Keep draft and switch day" }));
+    await screen.findByRole("heading", { name: "VAN-B" });
+
+    view.rerender(<SupervisorReconciliationClient initialVanDayId={otherDayId} supervisorId={otherSupervisorId} />);
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: dayId } });
+    await screen.findByRole("heading", { name: "VAN-A" });
+
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("");
+  });
+
+  it("keeps day selection locked while a closing outcome is unresolved", async () => {
+    persistPendingVanDayClose(pendingOperation());
+    api.recoverVanDayClose.mockResolvedValue({ status: "unresolved", reason: "missing" });
+    installApi([makeDay(), makeDay(otherDayId, "VAN-B")]);
+    renderScreen();
+    await screen.findByText("Closing outcome unresolved");
+
+    expect(screen.getByLabelText("Van day")).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Keep draft and switch day" })).not.toBeInTheDocument();
+    expect(readPendingVanDayClose(supervisorId, dayId)).toMatchObject({ status: "pending", operation: { requestKey } });
+  });
+
+  it("clears only the confirmed day's draft and does not prompt when leaving its saved snapshot", async () => {
+    installApi([makeDay(), makeDay(otherDayId, "VAN-B")]);
+    let dayAReads = 0;
+    api.getVanDayReconciliation.mockImplementation(async (id: string) => {
+      if (id === dayId) {
+        dayAReads += 1;
+        return dayAReads === 3 ? closedPreview(dayId, 4, 84, -1, "1300", "-200") : openPreview(dayId);
+      }
+      return openPreview(id);
+    });
+    api.closeVanDay.mockResolvedValue({
+      data: closeResponse({ waterCount: 84, waterDifference: -1, countedCash: "1300", cashDifference: "-200" }),
+      replayed: false,
+    });
+    renderScreen();
+    await waitForOpenPreview();
+
+    fireEvent.change(screen.getByLabelText("Counted quantity for Water"), { target: { value: "84" } });
+    fireEvent.change(screen.getByLabelText("Counted quantity for Juice"), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText("Counted cash (dollars)"), { target: { value: "13" } });
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: otherDayId } });
+    fireEvent.click(await screen.findByRole("button", { name: "Keep draft and switch day" }));
+    await screen.findByRole("heading", { name: "VAN-B" });
+    fireEvent.change(screen.getByLabelText("Counted quantity for Water"), { target: { value: "33" } });
+    fireEvent.change(screen.getByLabelText("Counted quantity for Juice"), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText("Counted cash (dollars)"), { target: { value: "7" } });
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: dayId } });
+    fireEvent.click(await screen.findByRole("button", { name: "Keep draft and switch day" }));
+    await screen.findByRole("heading", { name: "VAN-A" });
+
+    await showConfirmation();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm close permanently" }));
+
+    expect(await screen.findByText("CLOSED · saved")).toBeInTheDocument();
+    expect(screen.getByText("Counted: 84")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Counted quantity for Water")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Review closing" })).not.toBeInTheDocument();
+    expect(readPendingVanDayClose(supervisorId, dayId)).toEqual({ status: "empty" });
+
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: otherDayId } });
+    await screen.findByRole("heading", { name: "VAN-B" });
+    expect(screen.queryByRole("heading", { name: "Unsaved counts for VAN-A" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("33");
+    expect(screen.getByLabelText("Counted quantity for Juice")).toHaveValue("0");
+    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("7");
+  });
+
+  it("does not let a late preview overwrite the selected day's restored draft", async () => {
+    const otherDayRead = deferred<ReconciliationPreviewResponse>();
+    let otherDayReadCount = 0;
+    installApi([makeDay(), makeDay(otherDayId, "VAN-B")]);
+    api.getVanDayReconciliation.mockImplementation((id: string) => {
+      if (id === otherDayId && otherDayReadCount++ === 0) return otherDayRead.promise;
+      return Promise.resolve(openPreview(id));
+    });
+    renderScreen();
+    await waitForOpenPreview();
+    fireEvent.change(screen.getByLabelText("Counted quantity for Water"), { target: { value: "84" } });
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: otherDayId } });
+    fireEvent.click(await screen.findByRole("button", { name: "Keep draft and switch day" }));
+    await waitFor(() => expect(api.getVanDayReconciliation).toHaveBeenCalledTimes(2));
+
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: dayId } });
+    await screen.findByRole("heading", { name: "VAN-A" });
+    await act(async () => { otherDayRead.resolve(openPreview(otherDayId)); });
+
+    expect(screen.getByRole("heading", { name: "VAN-A" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("84");
+  });
+
   it("shows PREPARING previews as informational and does not expose closing controls", async () => {
     installApi([makeDay(dayId, "VAN-A", "PREPARING")]);
     api.getVanDayReconciliation.mockResolvedValue(openPreview(dayId, 3, "PREPARING"));

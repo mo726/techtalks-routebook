@@ -41,7 +41,17 @@ type CloseNotice = {
   message: string;
 };
 
-type PreviewLoadOptions = { preserveCounts?: boolean; showValidation?: boolean; preserveNotice?: boolean };
+type PreviewLoadOptions = { preserveCounts?: boolean; showValidation?: boolean; preserveNotice?: boolean; restoreDraft?: boolean };
+type UnsavedReconciliationDraft = {
+  supervisorId: string;
+  vanDayId: string;
+  revision: number;
+  productIds: string[];
+  counts: Record<string, string>;
+  countedCash: string;
+};
+type DraftNotice = { vanDayId: string; message: string };
+type DaySwitchPrompt = { targetVanDayId: string };
 type CloseAttempt = "new" | "retry";
 type CleanupDisposition = "confirmed" | "rejected";
 type CloseAcceptance = (
@@ -138,6 +148,18 @@ function confirmationFingerprint(vanDayId: string, request: CloseDayPayload): st
   return JSON.stringify({ vanDayId, request });
 }
 
+function reconciliationDraftKey(supervisorId: string, vanDayId: string) {
+  return `${supervisorId.toLowerCase()}:${vanDayId.toLowerCase()}`;
+}
+
+function sortedProductIds(productIds: string[]) {
+  return productIds.map((id) => id.toLowerCase()).sort();
+}
+
+function hasCountInput(counts: Record<string, string>, countedCash: string) {
+  return countedCash !== "" || Object.values(counts).some((value) => value !== "");
+}
+
 function closeResponseSummary(response: CloseDayResponse, productNames: Record<string, string>) {
   return (
     <section aria-labelledby="confirmed-result-heading" className="rounded-2xl border border-emerald-300 bg-emerald-50 p-4 sm:p-6">
@@ -194,6 +216,10 @@ export function SupervisorReconciliationClient({
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [counts, setCounts] = useState<Record<string, string>>({});
   const [countedCash, setCountedCash] = useState("");
+  const draftsRef = useRef<Record<string, UnsavedReconciliationDraft>>({});
+  const draftRestoreRetries = useRef(new Set<string>());
+  const [draftNotice, setDraftNotice] = useState<DraftNotice | null>(null);
+  const [daySwitchPrompt, setDaySwitchPrompt] = useState<DaySwitchPrompt | null>(null);
   const [validationVisible, setValidationVisible] = useState(false);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [pendingClose, setPendingClose] = useState<PendingVanDayClose | null>(null);
@@ -204,6 +230,43 @@ export function SupervisorReconciliationClient({
   const [announcement, setAnnouncement] = useState("");
   const confirmationHeadingRef = useRef<HTMLHeadingElement>(null);
   const reviewButtonRef = useRef<HTMLButtonElement>(null);
+  const daySwitchHeadingRef = useRef<HTMLHeadingElement>(null);
+  const daySelectorRef = useRef<HTMLSelectElement>(null);
+  const switchPromptWasOpen = useRef(false);
+
+  const replaceDrafts = useCallback((next: Record<string, UnsavedReconciliationDraft>) => {
+    draftsRef.current = next;
+  }, []);
+
+  const clearDraft = useCallback((vanDayId: string) => {
+    const key = reconciliationDraftKey(supervisorId, vanDayId);
+    if (!(key in draftsRef.current)) return;
+    const next = { ...draftsRef.current };
+    delete next[key];
+    replaceDrafts(next);
+  }, [replaceDrafts, supervisorId]);
+
+  const storeDraft = useCallback((vanDayId: string, nextCounts: Record<string, string>, nextCash: string) => {
+    const currentPreview = previewRef.current;
+    if (!currentPreview || currentPreview.data.vanDay.id.toLowerCase() !== vanDayId.toLowerCase() ||
+        currentPreview.data.vanDay.state !== "OPEN" || currentPreview.data.status !== "PREVIEW") return;
+    const key = reconciliationDraftKey(supervisorId, vanDayId);
+    if (!hasCountInput(nextCounts, nextCash)) {
+      clearDraft(vanDayId);
+      return;
+    }
+    replaceDrafts({
+      ...draftsRef.current,
+      [key]: {
+        supervisorId,
+        vanDayId,
+        revision: currentPreview.data.vanDay.revision,
+        productIds: currentPreview.data.products.map(({ productId }) => productId),
+        counts: { ...nextCounts },
+        countedCash: nextCash,
+      },
+    });
+  }, [clearDraft, replaceDrafts, supervisorId]);
 
   const fetchAllVanDays = useCallback(async () => {
     const sequence = ++dayListSequence.current;
@@ -239,8 +302,9 @@ export function SupervisorReconciliationClient({
 
   const loadPreview = useCallback(async (
     vanDayId: string,
-    { preserveCounts = false, showValidation = false, preserveNotice = false }: PreviewLoadOptions = {},
+    { preserveCounts = false, showValidation = false, preserveNotice = false, restoreDraft = false }: PreviewLoadOptions = {},
   ) => {
+    if (restoreDraft) draftRestoreRetries.current.add(vanDayId);
     const sequence = ++previewSequence.current;
     previewAbort.current?.abort();
     const controller = new AbortController();
@@ -254,15 +318,58 @@ export function SupervisorReconciliationClient({
       setDays((previous) => previous.map((day) => day.id === result.data.vanDay.id
         ? { ...day, state: result.data.vanDay.state, revision: result.data.vanDay.revision }
         : day));
-      setCounts((previous) => Object.fromEntries(
-        result.data.products.map(({ productId }) => [
-          productId,
-          preserveCounts ? previous[productId] ?? "" : "",
-        ]),
-      ));
-      if (!preserveCounts) setCountedCash("");
+      if (restoreDraft && pendingCloseRef.current?.vanDayId.toLowerCase() === vanDayId.toLowerCase()) {
+        // A submitted operation owns its original counts. Never let an unsaved
+        // draft overwrite the pending request while its receipt is unresolved.
+      } else if (restoreDraft) {
+        const key = reconciliationDraftKey(supervisorId, vanDayId);
+        const draft = draftsRef.current[key];
+        const productIds = result.data.products.map(({ productId }) => productId);
+        const isClosed = result.data.vanDay.state === "CLOSED" || result.data.status === "SAVED";
+        if (isClosed) {
+          clearDraft(vanDayId);
+          setCounts({});
+          setCountedCash("");
+          setDraftNotice(null);
+        } else if (draft) {
+          const belongsToSelection = draft.supervisorId.toLowerCase() === supervisorId.toLowerCase() &&
+            draft.vanDayId.toLowerCase() === vanDayId.toLowerCase();
+          const sameRevision = draft.revision === result.data.vanDay.revision;
+          const sameProducts = JSON.stringify(sortedProductIds(draft.productIds)) ===
+            JSON.stringify(sortedProductIds(productIds));
+          if (belongsToSelection && sameRevision && sameProducts) {
+            setCounts(Object.fromEntries(productIds.map((productId) => [productId, draft.counts[productId] ?? ""])));
+            setCountedCash(draft.countedCash);
+            setDraftNotice(null);
+          } else {
+            clearDraft(vanDayId);
+            setCounts(Object.fromEntries(productIds.map((productId) => [productId, ""])));
+            setCountedCash("");
+            const reason = !sameRevision
+              ? `The saved counts are for revision ${draft.revision}; this day is now revision ${result.data.vanDay.revision}.`
+              : "The set of loaded products changed while this draft was saved.";
+            setDraftNotice({
+              vanDayId,
+              message: `${reason} The old counts were not restored. Count every product and cash again before closing.`,
+            });
+          }
+        } else {
+          setCounts(Object.fromEntries(productIds.map((productId) => [productId, ""])));
+          setCountedCash("");
+          setDraftNotice(null);
+        }
+      } else {
+        setCounts((previous) => Object.fromEntries(
+          result.data.products.map(({ productId }) => [
+            productId,
+            preserveCounts ? previous[productId] ?? "" : "",
+          ]),
+        ));
+        if (!preserveCounts) setCountedCash("");
+      }
       setValidationVisible(showValidation);
       if (!preserveNotice) setCloseNotice(null);
+      if (restoreDraft) draftRestoreRetries.current.delete(vanDayId);
     } catch (error) {
       if (sequence === previewSequence.current && selectedVanDayRef.current === vanDayId && !(error instanceof DOMException && error.name === "AbortError")) {
         previewRef.current = null;
@@ -274,7 +381,7 @@ export function SupervisorReconciliationClient({
         setPreviewLoading(false);
       }
     }
-  }, []);
+  }, [clearDraft, supervisorId]);
 
   const refreshPreview = useCallback((vanDayId: string, options: PreviewLoadOptions = {}) => {
     setPreviewLoading(true);
@@ -311,6 +418,8 @@ export function SupervisorReconciliationClient({
     previewRef.current = null;
     setCounts({});
     setCountedCash("");
+    setDraftNotice(null);
+    setDaySwitchPrompt(null);
     setValidationVisible(false);
     setConfirmation(null);
     setCloseNotice(null);
@@ -414,7 +523,7 @@ export function SupervisorReconciliationClient({
       return;
     }
     let active = true;
-    void Promise.resolve().then(() => active ? loadPreview(vanDayId) : undefined);
+    void Promise.resolve().then(() => active ? loadPreview(vanDayId, { restoreDraft: true }) : undefined);
     return () => {
       active = false;
       previewSequence.current += 1;
@@ -435,6 +544,26 @@ export function SupervisorReconciliationClient({
     if (confirmation) confirmationHeadingRef.current?.focus();
   }, [confirmation]);
 
+  const previousSupervisorId = useRef(supervisorId);
+  useEffect(() => {
+    if (previousSupervisorId.current === supervisorId) return;
+    previousSupervisorId.current = supervisorId;
+    setCounts({});
+    setCountedCash("");
+    setDraftNotice(null);
+    setDaySwitchPrompt(null);
+  }, [supervisorId]);
+
+  useEffect(() => {
+    if (daySwitchPrompt) {
+      daySwitchHeadingRef.current?.focus();
+      switchPromptWasOpen.current = true;
+    } else if (switchPromptWasOpen.current) {
+      daySelectorRef.current?.focus();
+      switchPromptWasOpen.current = false;
+    }
+  }, [daySwitchPrompt]);
+
   const selectedDay = useMemo(
     () => days.find((day) => day.id === selectedVanDayId) ?? null,
     [days, selectedVanDayId],
@@ -445,7 +574,7 @@ export function SupervisorReconciliationClient({
     !confirmedResult && previewData?.vanDay.state === "OPEN" && previewData.status === "PREVIEW";
   const isClosed = Boolean(confirmedResult) || (previewData?.vanDay.state === "CLOSED" && previewData.status === "SAVED");
   const isLocked = operationState !== null || pendingClose !== null;
-  const selectionLocked = isLocked || Boolean(selectedVanDayId && !storageReady);
+  const selectionLocked = isLocked || Boolean(selectedVanDayId && !storageReady) || Boolean(daySwitchPrompt);
 
   const countValidation = useMemo(() => {
     if (!previewData) return null;
@@ -459,7 +588,7 @@ export function SupervisorReconciliationClient({
   }, [counts, previewData]);
   const cashValidation = useMemo(() => validateCountedCash(countedCash), [countedCash]);
 
-  const selectVanDay = useCallback((vanDayId: string, updateUrl = true) => {
+  const changeVanDay = useCallback((vanDayId: string, updateUrl = true) => {
     if (operationLock.current || pendingCloseRef.current) return;
     selectedVanDayRef.current = vanDayId;
     previewSequence.current += 1;
@@ -477,6 +606,7 @@ export function SupervisorReconciliationClient({
     setPreviewError(null);
     setCounts({});
     setCountedCash("");
+    setDraftNotice(null);
     setValidationVisible(false);
     setConfirmation(null);
     setCloseNotice(null);
@@ -488,6 +618,24 @@ export function SupervisorReconciliationClient({
       router.replace(url, { scroll: false });
     }
   }, [router]);
+
+  const selectVanDay = useCallback((vanDayId: string, updateUrl = true) => {
+    if (operationLock.current || pendingCloseRef.current || vanDayId === selectedVanDayRef.current) return;
+    if (hasCountInput(counts, countedCash)) {
+      setDaySwitchPrompt({ targetVanDayId: vanDayId });
+      return;
+    }
+    changeVanDay(vanDayId, updateUrl);
+  }, [changeVanDay, countedCash, counts]);
+
+  const resolveDaySwitch = useCallback((discard: boolean) => {
+    const prompt = daySwitchPrompt;
+    if (!prompt || operationLock.current || pendingCloseRef.current) return;
+    const currentVanDayId = selectedVanDayRef.current;
+    if (discard && currentVanDayId) clearDraft(currentVanDayId);
+    setDaySwitchPrompt(null);
+    changeVanDay(prompt.targetVanDayId);
+  }, [changeVanDay, clearDraft, daySwitchPrompt]);
 
   const currentValidation = useCallback(() => {
     const currentPreview = previewRef.current;
@@ -600,6 +748,11 @@ export function SupervisorReconciliationClient({
   function acceptClose(operation: PendingVanDayClose, response: CloseDayResponse, isActive?: () => boolean) {
     if (!isCurrentOperation(operation, isActive)) return;
     const { vanDayId } = operation;
+    clearDraft(vanDayId);
+    if (selectedVanDayRef.current.toLowerCase() === vanDayId.toLowerCase()) {
+      setCounts({});
+      setCountedCash("");
+    }
     const names = Object.fromEntries(
       (previewRef.current?.data.vanDay.id.toLowerCase() === vanDayId.toLowerCase()
         ? previewRef.current.data.products
@@ -907,6 +1060,7 @@ export function SupervisorReconciliationClient({
               disabled={selectionLocked || operationBusy || dayListLoading || Boolean(dayListError)}
               id="van-day-selector"
               onChange={(event) => selectVanDay(event.currentTarget.value)}
+              ref={daySelectorRef}
               value={selectedVanDayId}
             >
               <option value="">Choose a van day</option>
@@ -916,9 +1070,25 @@ export function SupervisorReconciliationClient({
             {selectedDay ? <p className="mt-2 text-sm text-slate-600">Selected: {dayOptionLabel(selectedDay)}</p> : null}
           </div>
         ) : null}
+        {daySwitchPrompt ? (
+          <div className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4" role="group" aria-labelledby="unsaved-counts-heading">
+            <h3 className="font-semibold text-amber-950 focus:outline-none" id="unsaved-counts-heading" ref={daySwitchHeadingRef} tabIndex={-1}>
+              Unsaved counts for {selectedDay?.vanCode ?? "this van day"}
+            </h3>
+            <p className="mt-1 text-sm leading-6 text-amber-950">Choose whether to keep these raw product and cash entries for this day before switching.</p>
+            <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+              <Button onClick={() => setDaySwitchPrompt(null)} variant="secondary">Continue editing</Button>
+              <Button onClick={() => resolveDaySwitch(false)}>Keep draft and switch day</Button>
+              <Button onClick={() => resolveDaySwitch(true)} variant="danger">Discard draft and switch day</Button>
+            </div>
+          </div>
+        ) : null}
       </section>
 
       {closeNotice ? <Alert variant={closeNotice.variant} title={closeNotice.title}>{closeNotice.message}</Alert> : null}
+      {draftNotice?.vanDayId.toLowerCase() === selectedVanDayId.toLowerCase() ? (
+        <Alert variant="warning" title="Saved counts are outdated">{draftNotice.message}</Alert>
+      ) : null}
 
       {storageBlocked && !pendingClose ? (
         <Alert variant="error" title="Closing blocked by recovery storage">
@@ -963,7 +1133,10 @@ export function SupervisorReconciliationClient({
       {previewError ? (
         <ErrorState
           message={previewError}
-          onRetry={() => selectedVanDayId && refreshPreview(selectedVanDayId, { preserveCounts: true })}
+          onRetry={() => selectedVanDayId && refreshPreview(selectedVanDayId, {
+            preserveCounts: true,
+            restoreDraft: draftRestoreRetries.current.has(selectedVanDayId),
+          })}
           retryLabel={isClosed ? "Refresh saved reconciliation" : "Retry preview"}
           title="Reconciliation unavailable"
         />
@@ -1042,7 +1215,13 @@ export function SupervisorReconciliationClient({
                           label={`Counted quantity for ${product.name}`}
                           onChange={(event) => {
                             const value = event.currentTarget.value;
-                            setCounts((previous) => ({ ...previous, [product.productId]: value }));
+                            const nextCounts = { ...counts, [product.productId]: value };
+                            setCounts(nextCounts);
+                            storeDraft(selectedVanDayId, nextCounts, countedCash);
+                            const currentPreview = previewRef.current;
+                            if (draftNotice?.vanDayId.toLowerCase() === selectedVanDayId.toLowerCase() && currentPreview &&
+                                validateClosingCounts(currentPreview.data.products, currentPreview.data.products.map(({ productId }) => ({ productId, countedQuantity: nextCounts[productId] ?? "" }))).valid &&
+                                validateCountedCash(countedCash).valid) setDraftNotice(null);
                             setConfirmation(null);
                             setCloseNotice(null);
                           }}
@@ -1085,7 +1264,13 @@ export function SupervisorReconciliationClient({
                   inputMode="decimal"
                   label="Counted cash (dollars)"
                   onChange={(event) => {
-                    setCountedCash(event.currentTarget.value);
+                    const value = event.currentTarget.value;
+                    setCountedCash(value);
+                    storeDraft(selectedVanDayId, counts, value);
+                    const currentPreview = previewRef.current;
+                    if (draftNotice?.vanDayId.toLowerCase() === selectedVanDayId.toLowerCase() && currentPreview &&
+                        validateClosingCounts(currentPreview.data.products, currentPreview.data.products.map(({ productId }) => ({ productId, countedQuantity: counts[productId] ?? "" }))).valid &&
+                        validateCountedCash(value).valid) setDraftNotice(null);
                     setConfirmation(null);
                     setCloseNotice(null);
                   }}
