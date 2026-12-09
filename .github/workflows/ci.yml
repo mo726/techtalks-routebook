@@ -50,6 +50,7 @@ jobs:
     env:
       TEST_DATABASE_URL: postgresql://routebook_test_user:routebook_ci_test_password@localhost:5432/routebook_test
       TEST_ADMIN_DATABASE_URL: postgresql://postgres:routebook_ci_admin_password@localhost:5432/routebook_test
+      TEST_ALLOW_DOCKER_SERVICE_ADDRESS: "true"
     services:
       postgres:
         image: postgres:17

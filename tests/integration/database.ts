@@ -48,6 +48,32 @@ function isLoopbackAddress(address: string | null) {
   return address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
 }
 
+function isPrivateIpv4Address(address: string | null) {
+  if (!address) return false;
+
+  const octets = address.split(".").map(Number);
+  if (
+    octets.length !== 4 ||
+    octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)
+  ) {
+    return false;
+  }
+
+  return (
+    octets[0] === 10 ||
+    (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) ||
+    (octets[0] === 192 && octets[1] === 168)
+  );
+}
+
+function isAllowedServerAddress(address: string | null) {
+  return (
+    isLoopbackAddress(address) ||
+    (process.env.TEST_ALLOW_DOCKER_SERVICE_ADDRESS === "true" &&
+      isPrivateIpv4Address(address))
+  );
+}
+
 async function verifyRuntimeConnection(client: PoolClient) {
   const result = await client.query<{
     database_name: string;
@@ -66,7 +92,7 @@ async function verifyRuntimeConnection(client: PoolClient) {
     identity.current_user !== expectedRuntimeUser ||
     !identity.runtime_member ||
     identity.is_superuser ||
-    !isLoopbackAddress(identity.server_address)
+    !isAllowedServerAddress(identity.server_address)
   ) {
     throw new Error("Connected runtime database identity failed the local safety check.");
   }
@@ -87,7 +113,7 @@ async function verifyAdminConnection(client: PoolClient) {
     identity?.database_name !== expectedDatabase ||
     identity.current_user === expectedRuntimeUser ||
     !identity.is_superuser ||
-    !isLoopbackAddress(identity.server_address)
+    !isAllowedServerAddress(identity.server_address)
   ) {
     throw new Error("Connected admin database identity failed the local safety check.");
   }
