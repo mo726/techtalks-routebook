@@ -124,6 +124,40 @@ at development or demo Supabase projects. The seed accounts use `example.com`
 addresses; override them with `SEED_SUPERVISOR_EMAIL` and `SEED_DRIVER_EMAIL`,
 and use `SEED_VAN_CODE` to pick another van (for example after closing the day).
 
+## Playwright end-to-end test (T-03)
+
+The T-03 browser test follows the Cedar Market journey from the TDD section 8.3
+and PRD section 6. It needs a **disposable DEMO Supabase project** with the
+migrations applied. Never point it at production or a database with data you
+need to keep: the flow creates a van day, invoice, payment, correction, and
+closing record. The test does not clean these records up.
+
+Use a new `E2E-...` van code for each run so the seed creates a fresh
+PREPARING day. Set the environment in PowerShell, seed, then run Playwright:
+
+```powershell
+$env:E2E_DEMO_PROJECT_REF = "your-demo-project-ref"
+$env:E2E_DEMO_CONFIRM = "YES-I-UNDERSTAND-DEMO"
+$env:APP_ORIGIN = "http://127.0.0.1:3000"
+$env:SEED_STAFF_PASSWORD = "your-demo-staff-password"
+$env:SEED_VAN_CODE = "E2E-20261209-A1"
+npm run seed
+npm run test:e2e
+```
+
+The project ref must match the host in `NEXT_PUBLIC_SUPABASE_URL` loaded from
+`.env.local`; the test runner rejects a non-local `APP_ORIGIN`. The seed and
+app use `SEED_SUPERVISOR_EMAIL` and `SEED_DRIVER_EMAIL` when set, or their
+documented `seed.*@example.com` defaults. Confirm those accounts exist and use
+the supplied password before running. If a run stops partway through, use a
+new van code and restore a clean demo customer/database before retrying; the
+seed is additive and does not reset invoices or balances.
+
+The test checks visible stock, sale, payment, correction, account, and closing
+results, as well as driver correction authorization and same-key correction
+replay. On completion, Playwright writes its HTML report to `playwright-report/`;
+failed-run screenshots and traces go to `test-results/`.
+
 ## Money and payments
 
 
