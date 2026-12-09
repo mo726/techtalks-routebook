@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: checks
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgresql://routebook_runtime:ci-placeholder@localhost:5432/routebook
+      NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ci-placeholder-publishable-key
+      APP_ORIGIN: http://localhost:3000
+      CSRF_SECRET: routebook-ci-test-only-csrf-secret
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Unit and component tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+  integration:
+    name: integration
+    runs-on: ubuntu-latest
+    env:
+      TEST_DATABASE_URL: postgresql://routebook_test_user:routebook_ci_test_password@localhost:5432/routebook_test
+      TEST_ADMIN_DATABASE_URL: postgresql://postgres:routebook_ci_admin_password@localhost:5432/routebook_test
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: routebook_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: routebook_ci_admin_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d routebook_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Create test auth schema and roles
+        run: |
+          psql "$TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE anon NOLOGIN;
+          CREATE ROLE authenticated NOLOGIN;
+          CREATE SCHEMA auth;
+          CREATE TABLE auth.users (id uuid PRIMARY KEY);
+          SQL
+
+      - name: Apply database migrations
+        run: |
+          for migration in db/migrations/*.sql; do
+            psql "$TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -f "$migration"
+          done
+
+      - name: Create restricted runtime test user
+        run: |
+          psql "$TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE routebook_test_user LOGIN INHERIT PASSWORD 'routebook_ci_test_password';
+          GRANT routebook_runtime TO routebook_test_user;
+          SQL
+
+      - name: Run PostgreSQL integration tests
+        run: npm run test:integration
