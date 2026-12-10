@@ -5,6 +5,7 @@ import {
   render,
   screen,
   within,
+  waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useUnsavedChanges } from "@/components/unsaved-changes";
@@ -43,7 +44,10 @@ vi.mock("next/navigation", () => ({
 import { RouteBookShell } from "./navigation-shell";
 
 beforeEach(() => vi.clearAllMocks());
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 function DirtyForm({ dirty = true, blocked = false }: { dirty?: boolean; blocked?: boolean }) {
   useUnsavedChanges("test-form", dirty, blocked);
@@ -94,6 +98,18 @@ describe("RouteBookShell", () => {
     expect(within(navigation).getByRole("link", { name: "Van stock" })).toBeInTheDocument();
     expect(within(navigation).queryByRole("link", { name: "Customers" })).not.toBeInTheDocument();
     expect(within(navigation).queryByRole("link", { name: "Products" })).not.toBeInTheDocument();
+  });
+
+  it("allows clean driver navigation without showing the guard", () => {
+    render(
+      <RouteBookShell role="DRIVER">
+        <p>Driver workspace</p>
+      </RouteBookShell>,
+    );
+    fireEvent.click(screen.getByRole("link", { name: "Assigned visits" }));
+
+    expect(navigation.push).toHaveBeenCalledWith("/driver/visits");
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 
   it("supports opening and closing the responsive navigation", () => {
@@ -166,6 +182,22 @@ describe("RouteBookShell", () => {
     expect(screen.getByLabelText("Draft value")).toHaveValue("raw value");
   });
 
+  it("dismisses the guard with Escape and restores focus to the navigation trigger", async () => {
+    render(
+      <RouteBookShell role="DRIVER">
+        <DirtyForm />
+      </RouteBookShell>,
+    );
+    const visitsLink = screen.getByRole("link", { name: "Assigned visits" });
+    fireEvent.click(visitsLink);
+    const dialog = await screen.findByRole("alertdialog", { name: "Unsaved changes" });
+    fireEvent.keyDown(dialog, { key: "Escape" });
+
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(visitsLink).toHaveFocus();
+    expect(navigation.push).not.toHaveBeenCalled();
+  });
+
   it("allows the intended navigation only after the supervisor discards changes", async () => {
     render(
       <RouteBookShell role="SUPERVISOR">
@@ -206,5 +238,27 @@ describe("RouteBookShell", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(navigation.replace).not.toHaveBeenCalled();
     fetchSpy.mockRestore();
+  });
+
+  it("allows driver sign-out when no guard is active", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input) === "/api/csrf") {
+        return new Response(JSON.stringify({ token: "csrf-token" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (String(input) === "/api/auth/sign-out") return new Response(null, { status: 204 });
+      throw new Error(`Unexpected request ${String(input)}`);
+    });
+    render(
+      <RouteBookShell role="DRIVER">
+        <p>Driver workspace</p>
+      </RouteBookShell>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+
+    await waitFor(() => expect(navigation.replace).toHaveBeenCalledWith("/login?notice=signed-out"));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 });

@@ -1,7 +1,7 @@
 "use client";
 
-import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { GuardedLink } from "@/components/unsaved-changes";
 import { ApiClientError } from "@/lib/api/client";
 
 export type PageResult<T> = { items: T[]; nextCursor: string | null };
@@ -167,12 +167,12 @@ export function PageHeader({
     <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
       <div>
         {backHref ? (
-          <Link
+          <GuardedLink
             className="mb-1 inline-flex min-h-9 items-center rounded-md text-sm font-medium text-blue-700 hover:text-blue-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
             href={backHref}
           >
             ← {backLabel}
-          </Link>
+          </GuardedLink>
         ) : null}
         <h1 className="text-2xl font-bold tracking-tight text-slate-950 sm:text-3xl">
           {title}

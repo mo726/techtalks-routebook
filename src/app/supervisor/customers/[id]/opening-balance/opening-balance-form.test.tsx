@@ -7,8 +7,12 @@ import { json, mockFetch } from "../../../test-helpers";
 const router = { push: vi.fn(), refresh: vi.fn() };
 vi.mock("next/navigation", () => ({ useRouter: () => router }));
 vi.mock("next/link", () => ({
-  default: ({ children, href, ...props }: { children: React.ReactNode; href: string }) => (
-    <a href={href} {...props}>
+  default: ({ children, href, onNavigate, ...props }: { children: React.ReactNode; href: string; onNavigate?: (event: { preventDefault: () => void }) => void }) => (
+    <a href={href} {...props} onClick={(event) => {
+      onNavigate?.({ preventDefault: () => event.preventDefault() });
+      if (!event.defaultPrevented) router.push(href);
+      event.preventDefault();
+    }}>
       {children}
     </a>
   ),

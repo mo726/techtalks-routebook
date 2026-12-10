@@ -45,6 +45,11 @@ export function UnsavedChangesProvider({ children }: { children: ReactNode }) {
       blocked: [...registrations.current.values()].some((registration) => registration.blocked),
     };
     setGuardStatus((current) => current.dirty === next.dirty && current.blocked === next.blocked ? current : next);
+    setAttempt((current) => {
+      if (!current) return current;
+      if (!next.dirty && !next.blocked) return null;
+      return current.blocked === next.blocked ? current : { ...current, blocked: next.blocked };
+    });
   }, []);
 
   const requestLeave = useCallback((action: () => void, trigger: HTMLElement | null) => {
@@ -126,8 +131,8 @@ export function UnsavedChangesProvider({ children }: { children: ReactNode }) {
             </h2>
             <p className="mt-2 text-sm leading-6 text-slate-700" id="unsaved-changes-description">
               {attempt.blocked
-                ? "A van-day operation is still pending. Resolve it on this page first; discarding an unsaved draft cannot cancel a submitted request."
-                : "One or more van days have unsaved opening-load changes. Continue editing, or discard those changes and leave."}
+                ? "A submitted operation is still pending. Resolve it on this page first; discarding unsaved changes cannot cancel a submitted request."
+                : "There are unsaved changes on this page. Continue editing, or discard those changes and leave."}
             </p>
             <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
               <Button onClick={dismissAttempt} ref={firstActionRef} variant="secondary">
