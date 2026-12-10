@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -8,6 +7,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
 import { Input } from "@/components/ui/input";
 import { LoadingState } from "@/components/ui/loading-state";
+import { GuardedLink, useUnsavedChanges } from "@/components/unsaved-changes";
 import { ApiClientError } from "@/lib/api/client";
 import {
   assignVanDayVisit,
@@ -123,6 +123,7 @@ export function SupervisorVanDaysClient({ today }: { today: string }) {
     [days, details, selectedDayId],
   );
   const selectedDraft = selectedDayId ? drafts[selectedDayId] : undefined;
+  useUnsavedChanges("van-day-load", Object.values(drafts).some((draft) => draft.dirty), busy || Boolean(uncertain));
   const recordRef = useRef({ days, details });
   useEffect(() => { recordRef.current = { days, details }; }, [days, details]);
 
@@ -693,9 +694,9 @@ export function SupervisorVanDaysClient({ today }: { today: string }) {
                   {detailLoading ? <p aria-live="polite" className="text-sm text-slate-600" role="status">Refreshing the latest saved state…</p> : null}
                   <Button disabled={detailLoading || busy || Boolean(uncertain)} onClick={() => void refreshSelectedDay()} size="sm" variant="secondary">Refresh van day</Button>
                   {selectedDay.state === "OPEN" ? (
-                    <Link className="inline-flex min-h-10 items-center rounded-lg px-3 text-sm font-semibold text-blue-700 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" href={`/supervisor/reconciliation?vanDayId=${encodeURIComponent(selectedDay.id)}`}>Close this day</Link>
+                    <GuardedLink className="inline-flex min-h-10 items-center rounded-lg px-3 text-sm font-semibold text-blue-700 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" href={`/supervisor/reconciliation?vanDayId=${encodeURIComponent(selectedDay.id)}`}>Close this day</GuardedLink>
                   ) : selectedDay.state === "CLOSED" ? (
-                    <Link className="inline-flex min-h-10 items-center rounded-lg px-3 text-sm font-semibold text-blue-700 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" href={`/supervisor/reconciliation?vanDayId=${encodeURIComponent(selectedDay.id)}`}>View saved reconciliation</Link>
+                    <GuardedLink className="inline-flex min-h-10 items-center rounded-lg px-3 text-sm font-semibold text-blue-700 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" href={`/supervisor/reconciliation?vanDayId=${encodeURIComponent(selectedDay.id)}`}>View saved reconciliation</GuardedLink>
                   ) : null}
                 </div>
                 {detailError ? <ErrorState className="mt-3" message={detailError} onRetry={() => void refreshSelectedDay()} title="Could not refresh van day" /> : null}
@@ -795,7 +796,7 @@ export function SupervisorVanDaysClient({ today }: { today: string }) {
                 ) : null}
                 {selectedDay.visits.length ? (
                   <ol className="mt-4 space-y-2">
-                    {selectedDay.visits.map((visit) => <li className="flex flex-wrap items-start gap-3 rounded-lg border border-slate-200 p-3" key={visit.id}><span aria-label={`Stop ${visit.position}`} className="flex size-7 shrink-0 items-center justify-center rounded-full bg-blue-50 text-sm font-bold text-blue-800">{visit.position}</span><span className="min-w-0 flex-1"><span className="block font-medium text-slate-900">{visit.customer.name}</span><span className="block text-sm text-slate-600">{visit.customer.location}</span>{selectedDay.state === "OPEN" && visit.invoice ? <Link aria-label={`Open invoice RB-${visit.invoice.number.padStart(6, "0")} for ${visit.customer.name}`} className="mt-2 inline-flex min-h-10 items-center rounded-lg px-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" href={`/supervisor/invoices/${visit.invoice.id}`}>Invoice RB-{visit.invoice.number.padStart(6, "0")}</Link> : null}</span></li>)}
+                    {selectedDay.visits.map((visit) => <li className="flex flex-wrap items-start gap-3 rounded-lg border border-slate-200 p-3" key={visit.id}><span aria-label={`Stop ${visit.position}`} className="flex size-7 shrink-0 items-center justify-center rounded-full bg-blue-50 text-sm font-bold text-blue-800">{visit.position}</span><span className="min-w-0 flex-1"><span className="block font-medium text-slate-900">{visit.customer.name}</span><span className="block text-sm text-slate-600">{visit.customer.location}</span>{selectedDay.state === "OPEN" && visit.invoice ? <GuardedLink aria-label={`Open invoice RB-${visit.invoice.number.padStart(6, "0")} for ${visit.customer.name}`} className="mt-2 inline-flex min-h-10 items-center rounded-lg px-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" href={`/supervisor/invoices/${visit.invoice.id}`}>Invoice RB-{visit.invoice.number.padStart(6, "0")}</GuardedLink> : null}</span></li>)}
                   </ol>
                 ) : <p className="mt-4 rounded-lg bg-slate-50 p-4 text-sm text-slate-600">No customer visits assigned. The van day may still be opened.</p>}
                 {hasMoreCustomers && selectedDay.state === "PREPARING" ? <Button className="mt-3" disabled={catalogLoading || busy} onClick={() => void loadMoreCatalog("customers")} size="sm" variant="secondary">Load more customers</Button> : null}

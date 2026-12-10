@@ -6,32 +6,49 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useUnsavedChanges } from "@/components/unsaved-changes";
+
+const { navigation } = vi.hoisted(() => ({
+  navigation: { push: vi.fn(), replace: vi.fn(), refresh: vi.fn() },
+}));
 
 vi.mock("next/link", () => ({
   default: ({
     children,
     href,
+    onNavigate,
     ...props
   }: {
     children: React.ReactNode;
     href: string;
     className?: string;
     "aria-current"?: "page";
+    onNavigate?: (event: { preventDefault: () => void }) => void;
   }) => (
-    <a href={href} {...props}>
+    <a href={href} {...props} onClick={(event) => {
+      onNavigate?.({ preventDefault: () => event.preventDefault() });
+      if (!event.defaultPrevented) navigation.push(href);
+      event.preventDefault();
+    }}>
       {children}
     </a>
   ),
 }));
 
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ replace: vi.fn() }),
+  useRouter: () => navigation,
 }));
 
 import { RouteBookShell } from "./navigation-shell";
 
+beforeEach(() => vi.clearAllMocks());
 afterEach(cleanup);
+
+function DirtyForm({ dirty = true, blocked = false }: { dirty?: boolean; blocked?: boolean }) {
+  useUnsavedChanges("test-form", dirty, blocked);
+  return <input aria-label="Draft value" readOnly value="raw value" />;
+}
 
 describe("RouteBookShell", () => {
   it("shows supervisor navigation only for the supervisor role", () => {
@@ -127,5 +144,67 @@ describe("RouteBookShell", () => {
     );
 
     expect(screen.getByRole("main")).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("guards primary navigation and restores focus when editing continues", async () => {
+    render(
+      <RouteBookShell role="SUPERVISOR">
+        <DirtyForm />
+      </RouteBookShell>,
+    );
+    const productsLink = screen.getByRole("link", { name: "Products" });
+    fireEvent.click(productsLink);
+
+    const dialog = await screen.findByRole("alertdialog", { name: "Unsaved changes" });
+    expect(screen.getByRole("heading", { name: "Unsaved changes" })).toHaveFocus();
+    expect(screen.getByLabelText("Draft value")).toHaveValue("raw value");
+    expect(navigation.push).not.toHaveBeenCalled();
+    fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
+    expect(screen.getByRole("button", { name: "Discard changes and leave" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "Continue editing" }));
+    expect(productsLink).toHaveFocus();
+    expect(screen.getByLabelText("Draft value")).toHaveValue("raw value");
+  });
+
+  it("allows the intended navigation only after the supervisor discards changes", async () => {
+    render(
+      <RouteBookShell role="SUPERVISOR">
+        <DirtyForm />
+      </RouteBookShell>,
+    );
+    fireEvent.click(screen.getByRole("link", { name: "Products" }));
+    await screen.findByRole("alertdialog", { name: "Unsaved changes" });
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes and leave" }));
+
+    expect(navigation.push).toHaveBeenCalledWith("/supervisor/products");
+  });
+
+  it("keeps navigation blocked while a submitted operation is unresolved", async () => {
+    render(
+      <RouteBookShell role="SUPERVISOR">
+        <DirtyForm blocked />
+      </RouteBookShell>,
+    );
+    fireEvent.click(screen.getByRole("link", { name: "Products" }));
+
+    expect(await screen.findByRole("alertdialog", { name: "Pending change" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stay on this page" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Discard changes and leave" })).not.toBeInTheDocument();
+    expect(navigation.push).not.toHaveBeenCalled();
+  });
+
+  it("does not start sign-out while unsaved changes need a decision", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    render(
+      <RouteBookShell role="SUPERVISOR">
+        <DirtyForm />
+      </RouteBookShell>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+
+    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(navigation.replace).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
   });
 });
