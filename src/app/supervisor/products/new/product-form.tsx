@@ -1,9 +1,10 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState, type FormEvent } from "react";
 import { Alert, Button, Input } from "@/components/ui";
+import { GuardedLink, useUnsavedChanges } from "@/components/unsaved-changes";
+import { ApiClientError } from "@/lib/api/client";
 import { createProduct } from "@/lib/api/catalog";
 import { formatCentsAsDollars, parseDollarsToCents } from "@/lib/money/dollars";
 import { MAX_PRODUCT_PRICE_CENTS } from "@/lib/money/cents";
@@ -19,6 +20,10 @@ import {
 
 type Field = "name" | "unit" | "price";
 type FieldErrors = Partial<Record<Field, string>>;
+type ProductCreateOperation = {
+  body: { name: string; unit: string; priceCents: string };
+  key: string;
+};
 
 const textLimits = { name: 160, unit: 40 } as const;
 const maxPriceLabel = formatCentsAsDollars(MAX_PRODUCT_PRICE_CENTS.toString());
@@ -61,8 +66,16 @@ export function ProductForm() {
   const [errors, setErrors] = useState<FieldErrors>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [pendingOperation, setPendingOperation] = useState<ProductCreateOperation | null>(null);
+  const [createdSuccessfully, setCreatedSuccessfully] = useState(false);
+  useUnsavedChanges(
+    "product-create",
+    !createdSuccessfully && (values.name !== "" || values.unit !== "" || values.price !== ""),
+    isSaving || Boolean(pendingOperation),
+  );
 
   function update(field: Field, value: string) {
+    if (isSaving || pendingOperation) return;
     setValues((current) => ({ ...current, [field]: value }));
     if (errors[field]) setErrors((current) => ({ ...current, [field]: undefined }));
   }
@@ -72,21 +85,30 @@ export function ProductForm() {
     if (isSaving) return;
     setSubmitError(null);
 
-    const { errors: validation, priceCents } = validateProduct(values);
-    setErrors(validation);
-    if (Object.keys(validation).length > 0 || priceCents === null) {
-      focusAfterRender(() => focusFirstInvalid(formRef.current));
-      return;
+    let operation = pendingOperation;
+    if (!operation) {
+      const { errors: validation, priceCents } = validateProduct(values);
+      setErrors(validation);
+      if (Object.keys(validation).length > 0 || priceCents === null) {
+        focusAfterRender(() => focusFirstInvalid(formRef.current));
+        return;
+      }
+
+      const body = { name: values.name.trim(), unit: values.unit.trim(), priceCents };
+      operation = { body, key: keyFor(body) };
     }
 
-    const body = { name: values.name.trim(), unit: values.unit.trim(), priceCents };
     setIsSaving(true);
     try {
-      await createProduct(body, keyFor(body));
+      await createProduct(operation.body, operation.key);
+      setCreatedSuccessfully(true);
+      setPendingOperation(null);
+      setIsSaving(false);
       router.push("/supervisor/products?created=1");
       router.refresh();
     } catch (error) {
       setSubmitError(catalogErrorMessage(error, "The product could not be created. Try again."));
+      setPendingOperation(error instanceof ApiClientError && error.uncertain ? operation : null);
       setIsSaving(false);
       // The submit button was disabled while saving; give keyboard focus back.
       focusAfterRender(() => submitRef.current?.focus());
@@ -108,6 +130,7 @@ export function ProductForm() {
         ref={formRef}
       >
         <Input
+          disabled={isSaving || Boolean(pendingOperation)}
           error={errors.name}
           label="Product name"
           maxLength={textLimits.name}
@@ -117,6 +140,7 @@ export function ProductForm() {
           value={values.name}
         />
         <Input
+          disabled={isSaving || Boolean(pendingOperation)}
           error={errors.unit}
           hint="How it is counted on the van, for example bottle, carton or bag."
           label="Unit"
@@ -127,6 +151,7 @@ export function ProductForm() {
           value={values.unit}
         />
         <Input
+          disabled={isSaving || Boolean(pendingOperation)}
           error={errors.price}
           hint="In US dollars, per unit."
           inputMode="decimal"
@@ -139,11 +164,11 @@ export function ProductForm() {
         />
         {submitError ? <Alert variant="error">{submitError}</Alert> : null}
         <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-          <Link className={linkButtonClasses.secondary} href="/supervisor/products">
+          <GuardedLink className={linkButtonClasses.secondary} href="/supervisor/products">
             Cancel
-          </Link>
+          </GuardedLink>
           <Button loading={isSaving} ref={submitRef} type="submit">
-            {isSaving ? "Saving..." : "Create product"}
+            {isSaving ? "Saving..." : pendingOperation ? "Retry same request" : "Create product"}
           </Button>
         </div>
       </form>
