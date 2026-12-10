@@ -51,7 +51,7 @@ type UnsavedReconciliationDraft = {
   countedCash: string;
 };
 type DraftNotice = { vanDayId: string; message: string };
-type DaySwitchPrompt = { targetVanDayId: string };
+type DaySwitchPrompt = { targetVanDayId: string; routeAlreadyChanged: boolean };
 type CloseAttempt = "new" | "retry";
 type CleanupDisposition = "confirmed" | "rejected";
 type CloseAcceptance = (
@@ -402,30 +402,6 @@ export function SupervisorReconciliationClient({
   }, [fetchAllVanDays]);
 
   useEffect(() => {
-    if (initialVanDayId === selectedVanDayRef.current) return;
-    if (operationLock.current || pendingCloseRef.current) return;
-    selectedVanDayRef.current = initialVanDayId;
-    setSelectedVanDayId(initialVanDayId);
-    setStorageReady(!initialVanDayId);
-    setStorageBlocked(null);
-    cleanupRef.current = null;
-    setPendingClose(null);
-    pendingCloseRef.current = null;
-    setOperationState(null);
-    setPreviewLoading(Boolean(initialVanDayId));
-    setPreviewError(null);
-    setPreview(null);
-    previewRef.current = null;
-    setCounts({});
-    setCountedCash("");
-    setDraftNotice(null);
-    setDaySwitchPrompt(null);
-    setValidationVisible(false);
-    setConfirmation(null);
-    setCloseNotice(null);
-  }, [initialVanDayId]);
-
-  useEffect(() => {
     screenActive.current = true;
     return () => {
       screenActive.current = false;
@@ -622,11 +598,33 @@ export function SupervisorReconciliationClient({
   const selectVanDay = useCallback((vanDayId: string, updateUrl = true) => {
     if (operationLock.current || pendingCloseRef.current || vanDayId === selectedVanDayRef.current) return;
     if (hasCountInput(counts, countedCash)) {
-      setDaySwitchPrompt({ targetVanDayId: vanDayId });
+      setDaySwitchPrompt({ targetVanDayId: vanDayId, routeAlreadyChanged: !updateUrl });
       return;
     }
     changeVanDay(vanDayId, updateUrl);
   }, [changeVanDay, countedCash, counts]);
+
+  const selectVanDayRef = useRef(selectVanDay);
+  useEffect(() => {
+    selectVanDayRef.current = selectVanDay;
+  }, [selectVanDay]);
+
+  useEffect(() => {
+    if (initialVanDayId === selectedVanDayRef.current) return;
+    if (operationLock.current || pendingCloseRef.current) return;
+    selectVanDayRef.current(initialVanDayId, false);
+  }, [initialVanDayId]);
+
+  const continueEditingDay = useCallback(() => {
+    const prompt = daySwitchPrompt;
+    setDaySwitchPrompt(null);
+    if (prompt?.routeAlreadyChanged) {
+      const vanDayId = selectedVanDayRef.current;
+      router.replace(vanDayId
+        ? `/supervisor/reconciliation?vanDayId=${encodeURIComponent(vanDayId)}`
+        : "/supervisor/reconciliation", { scroll: false });
+    }
+  }, [daySwitchPrompt, router]);
 
   const resolveDaySwitch = useCallback((discard: boolean) => {
     const prompt = daySwitchPrompt;
@@ -822,9 +820,15 @@ export function SupervisorReconciliationClient({
     setAnnouncement(message);
 
     if (code === "STALE_REVISION") {
-      setCounts(Object.fromEntries(operation.request.counts.map(({ productId, countedQuantity }) => [productId, String(countedQuantity)])));
-      setCountedCash(cashInputFromCents(operation.request.countedCashCents));
-      refreshPreview(operation.vanDayId, { preserveCounts: true, preserveNotice: true });
+      clearDraft(operation.vanDayId);
+      setCounts({});
+      setCountedCash("");
+      setCloseNotice({
+        variant: "error",
+        title: "Day changed; reload and recount",
+        message: "The day changed while you were reviewing it. The latest authoritative preview is being loaded. Enter a fresh physical count for every product and counted cash, then review and confirm again.",
+      });
+      refreshPreview(operation.vanDayId, { preserveNotice: true });
     } else if (code === "INCOMPLETE_COUNTS") {
       setCounts(Object.fromEntries(operation.request.counts.map(({ productId, countedQuantity }) => [productId, String(countedQuantity)])));
       setCountedCash(cashInputFromCents(operation.request.countedCashCents));
@@ -1077,7 +1081,7 @@ export function SupervisorReconciliationClient({
             </h3>
             <p className="mt-1 text-sm leading-6 text-amber-950">Choose whether to keep these raw product and cash entries for this day before switching.</p>
             <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-              <Button onClick={() => setDaySwitchPrompt(null)} variant="secondary">Continue editing</Button>
+              <Button onClick={continueEditingDay} variant="secondary">Continue editing</Button>
               <Button onClick={() => resolveDaySwitch(false)}>Keep draft and switch day</Button>
               <Button onClick={() => resolveDaySwitch(true)} variant="danger">Discard draft and switch day</Button>
             </div>

@@ -302,6 +302,27 @@ describe("supervisor reconciliation screen", () => {
     expect(screen.queryByRole("heading", { name: "Unsaved counts for VAN-A" })).not.toBeInTheDocument();
   });
 
+  it("requires an unsaved-count choice when route navigation changes the selected van day", async () => {
+    installApi([makeDay(), makeDay(otherDayId, "VAN-B")]);
+    const { rerender } = renderScreen();
+    await waitForOpenPreview();
+    fireEvent.change(screen.getByLabelText("Counted quantity for Water"), { target: { value: "84" } });
+    fireEvent.change(screen.getByLabelText("Counted cash (dollars)"), { target: { value: "13" } });
+
+    rerender(<SupervisorReconciliationClient initialVanDayId={otherDayId} supervisorId={supervisorId} />);
+
+    expect(await screen.findByRole("heading", { name: "Unsaved counts for VAN-A" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("84");
+    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("13");
+    expect(screen.getByLabelText("Van day")).toHaveValue(dayId);
+
+    fireEvent.click(screen.getByRole("button", { name: "Continue editing" }));
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("84");
+    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("13");
+    expect(screen.getByLabelText("Van day")).toHaveFocus();
+    expect(navigation.replace).toHaveBeenCalledWith(`/supervisor/reconciliation?vanDayId=${dayId}`, { scroll: false });
+  });
+
   it("keeps a draft for its day and restores it only when returning to that day", async () => {
     installApi([makeDay(), makeDay(otherDayId, "VAN-B")]);
     renderScreen();
@@ -850,7 +871,7 @@ describe("supervisor reconciliation screen", () => {
     expect(readPendingVanDayClose(supervisorId, dayId)).toEqual({ status: "empty" });
   });
 
-  it("resolves a stale retry, restores its original counts for review, and uses the refreshed revision only after reconfirmation", async () => {
+  it("resolves a stale retry without restoring rejected counts and closes only after fresh counts and confirmation", async () => {
     const originalKey = "d1fd4d8c-5936-4ec5-9cc9-8d7906359b3d";
     const operation = pendingOperation({
       requestKey: originalKey,
@@ -877,21 +898,30 @@ describe("supervisor reconciliation screen", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Retry the same closing request" }));
 
     await screen.findByText(/Revision 4/);
-    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("84");
-    expect(screen.getByLabelText("Counted quantity for Juice")).toHaveValue("0");
-    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("12.50");
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("");
+    expect(screen.getByLabelText("Counted quantity for Juice")).toHaveValue("");
+    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("");
+    expect(screen.getByRole("alert")).toHaveTextContent(/fresh physical count for every product and counted cash/i);
     expect(screen.queryByRole("heading", { name: /Close VAN-A permanently/ })).not.toBeInTheDocument();
     expect(api.closeVanDay).toHaveBeenCalledTimes(1);
     expect(api.closeVanDay).toHaveBeenCalledWith(dayId, operation.request, originalKey);
     expect(globalThis.crypto.randomUUID).not.toHaveBeenCalled();
 
+    fireEvent.click(screen.getByRole("button", { name: "Review closing" }));
+    expect(await screen.findAllByText("Enter a whole number from 0 to 1,000,000.")).toHaveLength(2);
+    expect(api.closeVanDay).toHaveBeenCalledTimes(1);
+    enterCounts({ water: "86", juice: "0", cash: "13.50" });
     await showConfirmation();
     fireEvent.click(screen.getByRole("button", { name: "Confirm close permanently" }));
     await screen.findByText("CLOSED · saved");
 
     expect(api.closeVanDay).toHaveBeenCalledTimes(2);
     expect(api.closeVanDay.mock.calls[1]?.[0]).toBe(dayId);
-    expect(api.closeVanDay.mock.calls[1]?.[1]).toMatchObject({ expectedRevision: 4, countedCashCents: "1250" });
+    expect(api.closeVanDay.mock.calls[1]?.[1]).toMatchObject({
+      expectedRevision: 4,
+      countedCashCents: "1350",
+      counts: [{ productId: waterId, countedQuantity: 86 }, { productId: juiceId, countedQuantity: 0 }],
+    });
     expect(api.closeVanDay.mock.calls[1]?.[2]).toBe(requestKey);
     expect(api.closeVanDay.mock.calls[1]?.[2]).not.toBe(originalKey);
     expect(globalThis.crypto.randomUUID).toHaveBeenCalledTimes(1);
@@ -920,8 +950,8 @@ describe("supervisor reconciliation screen", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
     await screen.findByText(/Revision 4/);
-    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("85");
-    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("15.00");
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("");
+    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("");
     expect(api.closeVanDay).toHaveBeenCalledTimes(1);
   });
 
@@ -1043,7 +1073,7 @@ describe("supervisor reconciliation screen", () => {
     expect(screen.queryByRole("button", { name: /reopen/i })).not.toBeInTheDocument();
   });
 
-  it("refreshes on STALE_REVISION, preserves matching counts and requires review again at the new revision", async () => {
+  it("refreshes on STALE_REVISION and requires fresh counts before review at the new revision", async () => {
     api.getVanDayReconciliation
       .mockResolvedValueOnce(openPreview(dayId, 3))
       .mockResolvedValueOnce(openPreview(dayId, 4));
@@ -1057,16 +1087,140 @@ describe("supervisor reconciliation screen", () => {
     fireEvent.click(screen.getByRole("button", { name: "Confirm close permanently" }));
 
     await screen.findByText(/Revision 4/);
-    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("85");
-    expect(screen.getByLabelText("Counted quantity for Juice")).toHaveValue("0");
-    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("15.00");
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("");
+    expect(screen.getByLabelText("Counted quantity for Juice")).toHaveValue("");
+    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("");
     expect(screen.queryByRole("heading", { name: /Close VAN-A permanently/ })).not.toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole("button", { name: "Review closing" }));
+    expect(await screen.findAllByText("Enter a whole number from 0 to 1,000,000.")).toHaveLength(2);
+    expect(api.closeVanDay).toHaveBeenCalledTimes(1);
+
+    enterCounts();
     await showConfirmation();
     fireEvent.click(screen.getByRole("button", { name: "Confirm close permanently" }));
     await waitFor(() => expect(api.closeVanDay).toHaveBeenCalledTimes(2));
     expect(api.closeVanDay.mock.calls[1]?.[1]).toMatchObject({ expectedRevision: 4 });
     expect(globalThis.crypto.randomUUID).toHaveBeenCalledTimes(2);
+  });
+
+  it("requires fresh counts for the authoritative product set after STALE_REVISION", async () => {
+    const newProductId = "a6fd4d8c-5936-4ec5-9cc9-8d7906359b3d";
+    const changedProducts = [products[1]!, {
+      ...products[0]!, productId: newProductId, name: "New item", countedQuantity: null, differenceQuantity: null,
+    }];
+    api.getVanDayReconciliation
+      .mockResolvedValueOnce(openPreview(dayId, 3))
+      .mockResolvedValueOnce(openPreview(dayId, 4, "OPEN", changedProducts));
+    api.closeVanDay.mockRejectedValueOnce(new ApiClientError("Stale", 409, "STALE_REVISION"));
+    renderScreen();
+    await waitForOpenPreview();
+    enterCounts();
+    await showConfirmation();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm close permanently" }));
+
+    await screen.findByLabelText("Counted quantity for New item");
+    expect(screen.queryByLabelText("Counted quantity for Water")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Counted quantity for Juice")).toHaveValue("");
+    expect(screen.getByLabelText("Counted quantity for New item")).toHaveValue("");
+    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("");
+    fireEvent.click(screen.getByRole("button", { name: "Review closing" }));
+    expect(await screen.findAllByText("Enter a whole number from 0 to 1,000,000.")).toHaveLength(2);
+    expect(api.closeVanDay).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the authoritative read-only snapshot when a stale day is already closed", async () => {
+    api.getVanDayReconciliation.mockResolvedValueOnce(openPreview()).mockResolvedValueOnce(closedPreview(dayId, 4, 82, -3));
+    api.closeVanDay.mockRejectedValueOnce(new ApiClientError("Stale", 409, "STALE_REVISION"));
+    renderScreen();
+    await waitForOpenPreview();
+    enterCounts();
+    await showConfirmation();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm close permanently" }));
+
+    expect(await screen.findByText("CLOSED · saved")).toBeInTheDocument();
+    expect(screen.getByText("Counted: 82")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Counted quantity for Water")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Counted cash (dollars)")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Review closing" })).not.toBeInTheDocument();
+    expect(api.closeVanDay).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears only the stale day's draft and preserves another van day's draft", async () => {
+    installApi([makeDay(), makeDay(otherDayId, "VAN-B")]);
+    let dayAReads = 0;
+    api.getVanDayReconciliation.mockImplementation(async (id: string) => {
+      if (id === dayId) {
+        dayAReads += 1;
+        return openPreview(dayId, dayAReads >= 3 ? 4 : 3);
+      }
+      return openPreview(id);
+    });
+    api.closeVanDay.mockRejectedValueOnce(new ApiClientError("Stale", 409, "STALE_REVISION"));
+    renderScreen();
+    await waitForOpenPreview();
+    fireEvent.change(screen.getByLabelText("Counted quantity for Water"), { target: { value: "84" } });
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: otherDayId } });
+    fireEvent.click(await screen.findByRole("button", { name: "Keep draft and switch day" }));
+    await screen.findByRole("heading", { name: "VAN-B" });
+    fireEvent.change(screen.getByLabelText("Counted quantity for Water"), { target: { value: "33" } });
+    fireEvent.change(screen.getByLabelText("Counted quantity for Juice"), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText("Counted cash (dollars)"), { target: { value: "7" } });
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: dayId } });
+    fireEvent.click(await screen.findByRole("button", { name: "Keep draft and switch day" }));
+    await screen.findByRole("heading", { name: "VAN-A" });
+
+    enterCounts();
+    await showConfirmation();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm close permanently" }));
+    await screen.findByText(/Revision 4/);
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("");
+    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("");
+
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: otherDayId } });
+    await screen.findByRole("heading", { name: "VAN-B" });
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("33");
+    expect(screen.getByLabelText("Counted quantity for Juice")).toHaveValue("0");
+    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("7");
+
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: dayId } });
+    fireEvent.click(await screen.findByRole("button", { name: "Keep draft and switch day" }));
+    await screen.findByRole("heading", { name: "VAN-A" });
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("");
+    expect(screen.getByLabelText("Counted quantity for Juice")).toHaveValue("");
+    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("");
+  });
+
+  it("ignores a late stale-revision reload after switching away and back", async () => {
+    const staleReload = deferred<ReconciliationPreviewResponse>();
+    installApi([makeDay(), makeDay(otherDayId, "VAN-B")]);
+    let dayAReads = 0;
+    api.getVanDayReconciliation.mockImplementation((id: string) => {
+      if (id !== dayId) return Promise.resolve(openPreview(id));
+      dayAReads += 1;
+      if (dayAReads === 2) return staleReload.promise;
+      return Promise.resolve(openPreview(dayId, dayAReads >= 3 ? 4 : 3));
+    });
+    api.closeVanDay.mockRejectedValueOnce(new ApiClientError("Stale", 409, "STALE_REVISION"));
+    renderScreen();
+    await waitForOpenPreview();
+    enterCounts();
+    await showConfirmation();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm close permanently" }));
+    await waitFor(() => expect(api.getVanDayReconciliation).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("Day changed; reload and recount")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: otherDayId } });
+    await screen.findByRole("heading", { name: "VAN-B" });
+    fireEvent.change(screen.getByLabelText("Van day"), { target: { value: dayId } });
+    await screen.findByText(/Revision 4/);
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("");
+    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("");
+
+    await act(async () => { staleReload.resolve(openPreview(dayId, 3)); });
+    expect(screen.getByText(/Revision 4/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Counted quantity for Water")).toHaveValue("");
+    expect(screen.getByLabelText("Counted cash (dollars)")).toHaveValue("");
   });
 
   it("refreshes after INCOMPLETE_COUNTS and leaves a newly loaded product blank and highlighted", async () => {
