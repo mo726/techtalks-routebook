@@ -14,7 +14,7 @@ export default async function NewCustomerPage() {
 
   return (
     <RouteBookShell role="SUPERVISOR" activePath="/supervisor/customers">
-      <CustomerForm />
+      <CustomerForm actorId={profile.id} />
     </RouteBookShell>
   );
 }
