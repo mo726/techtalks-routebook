@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
 
 type Registration = { dirty: boolean; blocked: boolean };
 type NavigationAttempt = { action: () => void; trigger: HTMLElement; blocked: boolean };
+type FocusReturn = { trigger: HTMLElement; automatic: boolean };
 type GuardContextValue = {
   register: (key: string, value: Registration | null) => void;
   requestLeave: (action: () => void, trigger: HTMLElement | null) => boolean;
@@ -28,14 +29,31 @@ type GuardContextValue = {
 const GuardContext = createContext<GuardContextValue | null>(null);
 const noopRequestLeave: GuardContextValue["requestLeave"] = () => false;
 
+function canReceiveFocus(element: HTMLElement | null): element is HTMLElement {
+  if (!element?.isConnected || element.matches(":disabled") || element.getAttribute("aria-disabled") === "true") return false;
+  for (let current: HTMLElement | null = element; current; current = current.parentElement) {
+    if (current.hidden || current.hasAttribute("inert")) return false;
+    const style = window.getComputedStyle(current);
+    if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") return false;
+  }
+  return true;
+}
+
+function focusElement(element: HTMLElement | null): boolean {
+  if (!canReceiveFocus(element)) return false;
+  element.focus();
+  return document.activeElement === element;
+}
+
 export function UnsavedChangesProvider({ children }: { children: ReactNode }) {
   const registrations = useRef(new Map<string, Registration>());
   const [guardStatus, setGuardStatus] = useState({ dirty: false, blocked: false });
   const [attempt, setAttempt] = useState<NavigationAttempt | null>(null);
+  const attemptRef = useRef<NavigationAttempt | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const firstActionRef = useRef<HTMLButtonElement>(null);
   const lastActionRef = useRef<HTMLButtonElement>(null);
-  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const returnFocusRef = useRef<FocusReturn | null>(null);
 
   const register = useCallback((key: string, value: Registration | null) => {
     if (value) registrations.current.set(key, value);
@@ -45,11 +63,17 @@ export function UnsavedChangesProvider({ children }: { children: ReactNode }) {
       blocked: [...registrations.current.values()].some((registration) => registration.blocked),
     };
     setGuardStatus((current) => current.dirty === next.dirty && current.blocked === next.blocked ? current : next);
-    setAttempt((current) => {
-      if (!current) return current;
-      if (!next.dirty && !next.blocked) return null;
-      return current.blocked === next.blocked ? current : { ...current, blocked: next.blocked };
-    });
+    const currentAttempt = attemptRef.current;
+    if (!currentAttempt) return;
+    if (!next.dirty && !next.blocked) {
+      if (returnFocusRef.current) returnFocusRef.current.automatic = true;
+      attemptRef.current = null;
+      setAttempt(null);
+    } else if (currentAttempt.blocked !== next.blocked) {
+      const updatedAttempt = { ...currentAttempt, blocked: next.blocked };
+      attemptRef.current = updatedAttempt;
+      setAttempt(updatedAttempt);
+    }
   }, []);
 
   const requestLeave = useCallback((action: () => void, trigger: HTMLElement | null) => {
@@ -57,7 +81,10 @@ export function UnsavedChangesProvider({ children }: { children: ReactNode }) {
     const blocked = active.some((registration) => registration.blocked);
     if (!blocked && !active.some((registration) => registration.dirty)) return false;
     if (!trigger) return true;
-    setAttempt({ action, trigger, blocked });
+    returnFocusRef.current = { trigger, automatic: false };
+    const nextAttempt = { action, trigger, blocked };
+    attemptRef.current = nextAttempt;
+    setAttempt(nextAttempt);
     return true;
   }, []);
 
@@ -76,14 +103,29 @@ export function UnsavedChangesProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (attempt) headingRef.current?.focus();
     else {
-      returnFocusRef.current?.focus();
+      const focusReturn = returnFocusRef.current;
       returnFocusRef.current = null;
+      if (!focusReturn) return;
+
+      const activeElement = document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+      if (
+        focusReturn.automatic &&
+        activeElement !== document.body &&
+        activeElement !== document.documentElement &&
+        canReceiveFocus(activeElement)
+      ) return;
+
+      if (focusElement(focusReturn.trigger)) return;
+      focusElement(document.getElementById("main-content"));
     }
   }, [attempt]);
 
   function dismissAttempt() {
     if (!attempt) return;
-    returnFocusRef.current = attempt.trigger;
+    returnFocusRef.current = { trigger: attempt.trigger, automatic: false };
+    attemptRef.current = null;
     setAttempt(null);
   }
 
@@ -91,6 +133,7 @@ export function UnsavedChangesProvider({ children }: { children: ReactNode }) {
     if (!attempt || attempt.blocked) return;
     const { action } = attempt;
     returnFocusRef.current = null;
+    attemptRef.current = null;
     setAttempt(null);
     action();
   }
@@ -176,7 +219,12 @@ export function GuardedLink({ href, onNavigate, ...props }: GuardedLinkProps) {
       {...props}
       href={href}
       onNavigate={(event) => {
-        if (requestLeave(() => router.push(href), linkRef.current)) {
+        const navigate = () => {
+          let cancelled = false;
+          onNavigate?.({ preventDefault: () => { cancelled = true; } } as Parameters<NonNullable<typeof onNavigate>>[0]);
+          if (!cancelled) router.push(href);
+        };
+        if (requestLeave(navigate, linkRef.current)) {
           event.preventDefault();
           return;
         }
