@@ -1,7 +1,7 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { GuardedLink, UnsavedChangesProvider } from "@/components/unsaved-changes";
 import { SignOutButton } from "./sign-out-button";
 import type { StaffRole } from "@/lib/auth/authorization";
 
@@ -52,7 +52,8 @@ export function RouteBookShell({
   const roleLabel = role === "SUPERVISOR" ? "Supervisor" : "Driver";
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <UnsavedChangesProvider>
+      <div className="min-h-screen bg-slate-50 text-slate-900">
       <a
         className="sr-only z-50 rounded-md bg-white px-4 py-2 text-sm font-semibold shadow focus:not-sr-only focus:fixed focus:left-4 focus:top-4"
         href="#main-content"
@@ -92,7 +93,7 @@ export function RouteBookShell({
                 )}
               </svg>
             </button>
-            <Link
+            <GuardedLink
               className="flex items-center gap-3 rounded-md focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-700"
               href="/"
             >
@@ -102,7 +103,7 @@ export function RouteBookShell({
               <span className="text-lg font-bold tracking-tight text-slate-950">
                 RouteBook
               </span>
-            </Link>
+            </GuardedLink>
           </div>
 
           <div className="flex items-center gap-3">
@@ -127,7 +128,7 @@ export function RouteBookShell({
 
                 return (
                   <li key={href}>
-                    <Link
+                    <GuardedLink
                       aria-current={isActive ? "page" : undefined}
                       className={`block rounded-lg px-3 py-2.5 text-sm font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
                         isActive
@@ -135,10 +136,10 @@ export function RouteBookShell({
                           : "text-slate-600 hover:bg-slate-50 hover:text-slate-950"
                       }`}
                       href={href}
-                      onClick={() => setIsNavigationOpen(false)}
+                      onNavigate={() => setIsNavigationOpen(false)}
                     >
                       {label}
-                    </Link>
+                    </GuardedLink>
                   </li>
                 );
               })}
@@ -150,6 +151,7 @@ export function RouteBookShell({
           {children}
         </main>
       </div>
-    </div>
+      </div>
+    </UnsavedChangesProvider>
   );
 }

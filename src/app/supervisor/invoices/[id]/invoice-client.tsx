@@ -1,7 +1,6 @@
 "use client";
 
-import Link from "next/link";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 
 import {
   Alert,
@@ -16,6 +15,7 @@ import {
   TableHeaderCell,
   TableRow,
 } from "@/components/ui";
+import { GuardedLink, useUnsavedChanges } from "@/components/unsaved-changes";
 import {
   ApiClientError,
   correctInvoice,
@@ -127,13 +127,19 @@ function correctionErrorMessage(error: ApiClientError): string {
   }
 }
 
-export function SupervisorInvoiceClient({
-  invoiceId,
-  supervisorId,
-}: {
+type SupervisorInvoiceClientProps = {
   invoiceId: string;
   supervisorId: string;
-}) {
+};
+
+export function SupervisorInvoiceClient(props: SupervisorInvoiceClientProps) {
+  return <SupervisorInvoiceClientScope key={`${props.supervisorId}:${props.invoiceId}`} {...props} />;
+}
+
+function SupervisorInvoiceClientScope({
+  invoiceId,
+  supervisorId,
+}: SupervisorInvoiceClientProps) {
   const [details, setDetails] = useState<InvoiceDetails | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -155,8 +161,24 @@ export function SupervisorInvoiceClient({
   const mounted = useRef(true);
   const detailRequestSequence = useRef(0);
 
-  const loadDetails = useCallback(async (): Promise<boolean> => {
+  const hasCorrectionDraft = lineId !== "" || newQuantity !== "" || reason !== "";
+  const hasCorrectionDraftRef = useRef(hasCorrectionDraft);
+  useLayoutEffect(() => {
+    hasCorrectionDraftRef.current = hasCorrectionDraft;
+  }, [hasCorrectionDraft]);
+  const detailsSnapshot = useRef<InvoiceDetails | null>(null);
+  useUnsavedChanges(
+    `invoice-correction:${supervisorId}:${invoiceId}`,
+    hasCorrectionDraft,
+    correctionState?.status === "submitting" || correctionState?.status === "uncertain",
+  );
+
+  const loadDetails = useCallback(async (
+    { requireDraftReview = false }: { requireDraftReview?: boolean } = {},
+  ): Promise<boolean> => {
     const requestSequence = ++detailRequestSequence.current;
+    const previousDetails = detailsSnapshot.current;
+    const hadDraft = hasCorrectionDraftRef.current;
     setRefreshing(true);
     setDetailsError(null);
     try {
@@ -169,12 +191,18 @@ export function SupervisorInvoiceClient({
           "INVALID_RESPONSE",
         );
       }
+      if (
+        requireDraftReview &&
+        hadDraft &&
+        previousDetails &&
+        response.data.invoice.version !== previousDetails.invoice.version
+      ) {
+        setRequiresReview(true);
+        setFormError("The invoice changed while this correction draft was open. Review the latest invoice before submitting it.");
+      }
+      detailsSnapshot.current = response.data;
       setDetails(response.data);
       setNeedsRefresh(false);
-      if (response.data.vanDay.state !== "OPEN") {
-        setLineId("");
-        setNewQuantity("");
-      }
       return true;
     } catch (error) {
       if (!mounted.current || requestSequence !== detailRequestSequence.current) return false;
@@ -279,11 +307,8 @@ export function SupervisorInvoiceClient({
             "INVALID_RESPONSE",
           );
         }
+        detailsSnapshot.current = response.data;
         setDetails(response.data);
-        if (response.data.vanDay.state !== "OPEN") {
-          setLineId("");
-          setNewQuantity("");
-        }
       } catch (error) {
         if (!active || requestSequence !== detailRequestSequence.current || (error instanceof DOMException && error.name === "AbortError")) return;
         setDetailsError(
@@ -610,12 +635,12 @@ export function SupervisorInvoiceClient({
   if (!details) {
     return (
       <div className="space-y-4">
-        <Link
+        <GuardedLink
           href="/supervisor/van-days"
           className="inline-flex min-h-10 items-center rounded-lg px-3 text-sm font-semibold text-blue-700 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
         >
           Back to van days
-        </Link>
+        </GuardedLink>
         <ErrorState
           title="Unable to load invoice"
           message={detailsError ?? "Invoice details are unavailable."}
@@ -652,13 +677,13 @@ export function SupervisorInvoiceClient({
   return (
     <main className="mx-auto w-full max-w-5xl space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <Link
+        <GuardedLink
           href="/supervisor/van-days"
           className="inline-flex min-h-10 items-center rounded-lg px-3 text-sm font-semibold text-blue-700 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
         >
           Back to van days
-        </Link>
-        <Button disabled={refreshing || correctionPending || correctionUncertain} onClick={() => void loadDetails()} variant="secondary">
+        </GuardedLink>
+        <Button disabled={refreshing || correctionPending || correctionUncertain} onClick={() => void loadDetails({ requireDraftReview: true })} variant="secondary">
           Refresh invoice details
         </Button>
       </div>
@@ -666,7 +691,7 @@ export function SupervisorInvoiceClient({
       {detailsError ? (
         <Alert variant="error" title="Invoice details may be out of date">
           <p>{detailsError}</p>
-          <Button className="mt-3" disabled={refreshing} onClick={() => void loadDetails()} variant="secondary">
+          <Button className="mt-3" disabled={refreshing} onClick={() => void loadDetails({ requireDraftReview: true })} variant="secondary">
             Try refreshing details
           </Button>
         </Alert>
@@ -820,7 +845,16 @@ export function SupervisorInvoiceClient({
         <p className="mt-2 text-xs text-slate-500">Unresolved correction recovery is saved in this browser tab. It does not sync to other tabs and may be lost if this tab is closed.</p>
 
         {vanDay.state !== "OPEN" || serverDayClosed ? (
-          <Alert className="mt-4" variant="info" title="Read-only invoice">{serverDayClosed ? "The server reports that this van day is closed. Corrections are disabled." : "Corrections are available only while the van day is OPEN."}</Alert>
+          <>
+            <Alert className="mt-4" variant="info" title="Read-only invoice">{serverDayClosed ? "The server reports that this van day is closed. Corrections are disabled." : "Corrections are available only while the van day is OPEN."}</Alert>
+            {hasCorrectionDraft ? (
+              <Alert className="mt-4" variant="warning" title="Unsaved correction draft retained">
+                <p>This draft cannot be submitted while the van day is not open.</p>
+                <p className="mt-2">{selectedLine?.productName ?? "Selected invoice line"}: {newQuantity || "No quantity entered"}</p>
+                {reason ? <p className="mt-1 whitespace-pre-wrap break-words">Reason: {reason}</p> : null}
+              </Alert>
+            ) : null}
+          </>
         ) : (
           <form className="mt-4 space-y-4" noValidate onSubmit={(event) => void submitCorrection(event)}>
             <div className="space-y-1.5">

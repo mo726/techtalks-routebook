@@ -5,19 +5,37 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InvoiceDetailsResponse } from "@/lib/api/contracts/invoice-details";
 import { ApiClientError } from "@/lib/api/client";
 import { persistPendingInvoiceCorrection, readPendingInvoiceCorrection } from "@/lib/api/pending-invoice-correction";
+import { RouteBookShell } from "@/app/navigation-shell";
 import { SupervisorInvoiceClient } from "./invoice-client";
 
-const { api } = vi.hoisted(() => ({
+const { api, router } = vi.hoisted(() => ({
   api: {
     getInvoiceDetails: vi.fn(),
     correctInvoice: vi.fn(),
     recoverInvoiceCorrection: vi.fn(),
   },
+  router: { push: vi.fn(), replace: vi.fn(), refresh: vi.fn() },
 }));
 
+vi.mock("next/navigation", () => ({ useRouter: () => router }));
+
 vi.mock("next/link", () => ({
-  default: ({ children, href, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => (
-    <a href={href} {...props}>{children}</a>
+  default: ({ children, href, onNavigate, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement> & {
+    onNavigate?: (event: { preventDefault: () => void }) => void;
+  }) => (
+    <a
+      href={href}
+      {...props}
+      onClick={(event) => {
+        props.onClick?.(event);
+        if (!event.defaultPrevented) {
+          onNavigate?.({ preventDefault: () => event.preventDefault() });
+          event.preventDefault();
+        }
+      }}
+    >
+      {children}
+    </a>
   ),
 }));
 
@@ -101,6 +119,14 @@ function renderInvoice() {
   return render(<SupervisorInvoiceClient invoiceId={invoiceId} supervisorId={supervisorId} />);
 }
 
+function renderGuardedInvoice() {
+  return render(
+    <RouteBookShell role="SUPERVISOR" activePath={`/supervisor/invoices/${invoiceId}`}>
+      <SupervisorInvoiceClient invoiceId={invoiceId} supervisorId={supervisorId} />
+    </RouteBookShell>,
+  );
+}
+
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
   let reject!: (reason?: unknown) => void;
@@ -163,6 +189,174 @@ afterEach(() => {
 });
 
 describe("SupervisorInvoiceClient", () => {
+  it("warns before leaving after selecting and editing an invoice correction", async () => {
+    renderGuardedInvoice();
+    await fillCorrection({ quantity: "15", reason: "  Only 15 bottles were delivered  " });
+
+    fireEvent.click(screen.getByRole("link", { name: "Back to van days" }));
+
+    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Invoice line")).toHaveValue(lineId);
+    expect(screen.getByLabelText("New quantity")).toHaveValue(15);
+    expect(screen.getByLabelText("Reason")).toHaveValue("  Only 15 bottles were delivered  ");
+    expect(router.push).not.toHaveBeenCalled();
+    expect(api.correctInvoice).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Continue editing" }));
+    expect(screen.getByLabelText("Invoice line")).toHaveValue(lineId);
+    expect(screen.getByLabelText("New quantity")).toHaveValue(15);
+    expect(screen.getByLabelText("Reason")).toHaveValue("  Only 15 bottles were delivered  ");
+  });
+
+  it("leaves an untouched invoice clean and lets the back link proceed", async () => {
+    renderGuardedInvoice();
+    await screen.findByRole("heading", { name: "RB-000012" });
+
+    const unloadEvent = new Event("beforeunload", { cancelable: true });
+    fireEvent(window, unloadEvent);
+    expect(unloadEvent.defaultPrevented).toBe(false);
+    fireEvent.click(screen.getByRole("link", { name: "Back to van days" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("protects invalid quantity and whitespace-only reason input", async () => {
+    renderGuardedInvoice();
+    await screen.findByRole("heading", { name: "RB-000012" });
+    fireEvent.change(screen.getByLabelText("Invoice line"), { target: { value: lineId } });
+    fireEvent.change(screen.getByLabelText("New quantity"), { target: { value: "1.5" } });
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "   " } });
+    fireEvent.click(screen.getByRole("link", { name: "Back to van days" }));
+
+    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Continue editing" }));
+    expect(screen.getByLabelText("Invoice line")).toHaveValue(lineId);
+    expect(screen.getByLabelText("New quantity")).toHaveValue(1.5);
+    expect(screen.getByLabelText("Reason")).toHaveValue("   ");
+    expect(api.correctInvoice).not.toHaveBeenCalled();
+  });
+
+  it("clears dirty state when correction fields are reverted to their initial values", async () => {
+    renderGuardedInvoice();
+    await screen.findByRole("heading", { name: "RB-000012" });
+    fireEvent.change(screen.getByLabelText("Invoice line"), { target: { value: lineId } });
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Corrected entry" } });
+    fireEvent.change(screen.getByLabelText("Invoice line"), { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "" } });
+
+    const unloadEvent = new Event("beforeunload", { cancelable: true });
+    fireEvent(window, unloadEvent);
+    expect(unloadEvent.defaultPrevented).toBe(false);
+    fireEvent.click(screen.getByRole("link", { name: "Back to van days" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("discards a correction draft only after confirmation and without mutating", async () => {
+    renderGuardedInvoice();
+    await fillCorrection();
+    fireEvent.click(screen.getByRole("link", { name: "Back to van days" }));
+    await screen.findByRole("alertdialog", { name: "Unsaved changes" });
+    expect(router.push).not.toHaveBeenCalled();
+    expect(api.correctInvoice).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes and leave" }));
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/supervisor/van-days"));
+    expect(api.correctInvoice).not.toHaveBeenCalled();
+  });
+
+  it("guards sidebar navigation and sign-out while correction fields are dirty", async () => {
+    renderGuardedInvoice();
+    await fillCorrection();
+    fireEvent.click(screen.getByRole("link", { name: "Products" }));
+    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Continue editing" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
+    expect(router.replace).not.toHaveBeenCalled();
+  });
+
+  it("removes the dirty registration and beforeunload handler when the invoice unmounts", async () => {
+    const view = renderGuardedInvoice();
+    fireEvent.change(await screen.findByLabelText("Invoice line"), { target: { value: lineId } });
+    const dirtyUnload = new Event("beforeunload", { cancelable: true });
+    fireEvent(window, dirtyUnload);
+    expect(dirtyUnload.defaultPrevented).toBe(true);
+
+    view.unmount();
+    const cleanUnload = new Event("beforeunload", { cancelable: true });
+    fireEvent(window, cleanUnload);
+    expect(cleanUnload.defaultPrevented).toBe(false);
+  });
+
+  it("does not let a late correction response clear a newer invoice draft", async () => {
+    const secondInvoiceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const secondDetails: InvoiceDetailsResponse = {
+      ...originalDetails,
+      data: {
+        ...originalDetails.data,
+        invoice: { ...originalDetails.data.invoice, id: secondInvoiceId, number: "13" },
+      },
+    };
+    let resolveCorrection!: (value: typeof correctionResponse) => void;
+    api.correctInvoice.mockImplementation(() => new Promise((resolve) => { resolveCorrection = resolve; }));
+    const view = render(
+      <RouteBookShell role="SUPERVISOR">
+        <SupervisorInvoiceClient invoiceId={invoiceId} supervisorId={supervisorId} />
+      </RouteBookShell>,
+    );
+    await fillCorrection();
+    fireEvent.click(screen.getByRole("button", { name: "Submit correction" }));
+    await waitFor(() => expect(api.correctInvoice).toHaveBeenCalledTimes(1));
+
+    api.getInvoiceDetails.mockImplementation(async (requestedInvoiceId: string) =>
+      requestedInvoiceId === secondInvoiceId ? secondDetails : originalDetails,
+    );
+    view.rerender(
+      <RouteBookShell role="SUPERVISOR">
+        <SupervisorInvoiceClient invoiceId={secondInvoiceId} supervisorId={supervisorId} />
+      </RouteBookShell>,
+    );
+    expect(await screen.findByRole("heading", { name: "RB-000013" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Invoice line"), { target: { value: juiceLineId } });
+    fireEvent.change(screen.getByLabelText("New quantity"), { target: { value: "1" } });
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Second invoice draft" } });
+
+    await act(async () => { resolveCorrection(correctionResponse); });
+
+    expect(screen.getByRole("heading", { name: "RB-000013" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Invoice line")).toHaveValue(juiceLineId);
+    expect(screen.getByLabelText("New quantity")).toHaveValue(1);
+    expect(screen.getByLabelText("Reason")).toHaveValue("Second invoice draft");
+    const unloadEvent = new Event("beforeunload", { cancelable: true });
+    fireEvent(window, unloadEvent);
+    expect(unloadEvent.defaultPrevented).toBe(true);
+  });
+
+  it("does not restore or remove another supervisor's invoice recovery and guard state", async () => {
+    const secondSupervisorId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    savePendingCorrection();
+    const view = render(
+      <RouteBookShell role="SUPERVISOR">
+        <SupervisorInvoiceClient invoiceId={invoiceId} supervisorId={supervisorId} />
+      </RouteBookShell>,
+    );
+    expect(await screen.findByText(/No receipt is available yet/)).toBeInTheDocument();
+    expect(api.correctInvoice).not.toHaveBeenCalled();
+
+    view.rerender(
+      <RouteBookShell role="SUPERVISOR">
+        <SupervisorInvoiceClient invoiceId={invoiceId} supervisorId={secondSupervisorId} />
+      </RouteBookShell>,
+    );
+    await screen.findByRole("heading", { name: "RB-000012" });
+    expect(screen.queryByText("Correction outcome unresolved")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Submit correction" })).toBeEnabled();
+    expect(router.push).not.toHaveBeenCalled();
+    expect(api.recoverInvoiceCorrection).toHaveBeenCalledTimes(1);
+    expect(api.correctInvoice).not.toHaveBeenCalled();
+    const cleanUnload = new Event("beforeunload", { cancelable: true });
+    fireEvent(window, cleanUnload);
+    expect(cleanUnload.defaultPrevented).toBe(false);
+  });
+
   it("loads and displays the authoritative invoice, day, lines, totals, and history", async () => {
     renderInvoice();
 
@@ -243,12 +437,97 @@ describe("SupervisorInvoiceClient", () => {
       ...originalDetails,
       data: { ...originalDetails.data, vanDay: { ...originalDetails.data.vanDay, state } },
     });
-    renderInvoice();
+    renderGuardedInvoice();
 
     expect(await screen.findByRole("heading", { name: "RB-000012" })).toBeInTheDocument();
     expect(screen.getByText("Read-only invoice")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Submit correction" })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("New quantity")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("link", { name: "Back to van days" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("retains a dirty correction when refresh finds that the van day closed", async () => {
+    const closedDetails: InvoiceDetailsResponse = {
+      ...originalDetails,
+      data: { ...originalDetails.data, vanDay: { ...originalDetails.data.vanDay, state: "CLOSED" } },
+    };
+    api.getInvoiceDetails.mockResolvedValueOnce(originalDetails).mockResolvedValueOnce(closedDetails);
+    renderGuardedInvoice();
+    await screen.findByRole("heading", { name: "RB-000012" });
+    fireEvent.change(screen.getByLabelText("Invoice line"), { target: { value: lineId } });
+    const dirtyUnload = new Event("beforeunload", { cancelable: true });
+    fireEvent(window, dirtyUnload);
+    expect(dirtyUnload.defaultPrevented).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh invoice details" }));
+    expect(await screen.findByText("Read-only invoice")).toBeInTheDocument();
+    expect(statusAlert("Unsaved correction draft retained")).toHaveTextContent("Water: 20");
+    const retainedUnload = new Event("beforeunload", { cancelable: true });
+    fireEvent(window, retainedUnload);
+    expect(retainedUnload.defaultPrevented).toBe(true);
+    fireEvent.click(screen.getByRole("link", { name: "Back to van days" }));
+    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes and leave" }));
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/supervisor/van-days"));
+    expect(api.correctInvoice).not.toHaveBeenCalled();
+  });
+
+  it("requires review before a dirty correction can use a newer invoice version after refresh", async () => {
+    const newerDetails: InvoiceDetailsResponse = {
+      ...originalDetails,
+      data: {
+        ...originalDetails.data,
+        invoice: { ...originalDetails.data.invoice, version: 3 },
+        lines: [{ ...originalDetails.data.lines[0], quantity: 18, lineTotalCents: "1800" }, originalDetails.data.lines[1]],
+        totals: { totalCents: "2300", paidCents: "2000", outstandingCents: "300", excessPaymentCents: "0", reviewRequired: false },
+      },
+    };
+    api.getInvoiceDetails.mockResolvedValueOnce(originalDetails).mockResolvedValueOnce(newerDetails);
+    renderGuardedInvoice();
+    await fillCorrection({ quantity: "15", reason: "Only 15 bottles were delivered" });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh invoice details" }));
+
+    expect(await screen.findByText("I reviewed the latest invoice")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Submit correction" })).toBeDisabled();
+    expect(screen.getByRole("row", { name: /Water/ })).toHaveTextContent("18");
+    expect(screen.getByText("Invoice total").parentElement).toHaveTextContent("$23.00");
+    expect(screen.getByText("Total paid").parentElement).toHaveTextContent("$20.00");
+    expect(screen.getByText("Outstanding").parentElement).toHaveTextContent("$3.00");
+    expect(screen.getByLabelText("New quantity")).toHaveValue(15);
+    expect(screen.getByLabelText("Reason")).toHaveValue("Only 15 bottles were delivered");
+    expect(api.correctInvoice).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "I reviewed the latest invoice" }));
+    expect(screen.getByRole("button", { name: "Submit correction" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Submit correction" }));
+    await waitFor(() => expect(api.correctInvoice).toHaveBeenCalledWith(
+      invoiceId,
+      expect.objectContaining({ newQuantity: 15, expectedInvoiceVersion: 3 }),
+      requestKey,
+    ));
+  });
+
+  it("keeps submission blocked when retrying a failed refresh reveals a newer invoice version", async () => {
+    const newerDetails: InvoiceDetailsResponse = {
+      ...originalDetails,
+      data: { ...originalDetails.data, invoice: { ...originalDetails.data.invoice, version: 3 } },
+    };
+    api.getInvoiceDetails
+      .mockResolvedValueOnce(originalDetails)
+      .mockRejectedValueOnce(new Error("refresh unavailable"))
+      .mockResolvedValueOnce(newerDetails);
+    renderGuardedInvoice();
+    await fillCorrection({ quantity: "15", reason: "Only 15 bottles were delivered" });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh invoice details" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Invoice details may be out of date");
+    expect(screen.getByRole("button", { name: "Submit correction" })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Try refreshing details" }));
+    expect(await screen.findByText("I reviewed the latest invoice")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Submit correction" })).toBeDisabled();
+    expect(screen.getByLabelText("New quantity")).toHaveValue(15);
+    expect(api.correctInvoice).not.toHaveBeenCalled();
   });
 
   it("allows line selection and prefills that line's current quantity", async () => {
@@ -261,7 +540,7 @@ describe("SupervisorInvoiceClient", () => {
   });
 
   it("shows quantity and reason validation errors beside their fields", async () => {
-    renderInvoice();
+    renderGuardedInvoice();
     await screen.findByRole("heading", { name: "RB-000012" });
     fireEvent.change(screen.getByLabelText("Invoice line"), { target: { value: lineId } });
     fireEvent.change(screen.getByLabelText("New quantity"), { target: { value: "1.5" } });
@@ -275,6 +554,10 @@ describe("SupervisorInvoiceClient", () => {
     await waitFor(() => expect(screen.getByLabelText("New quantity")).toHaveFocus());
     expect(api.correctInvoice).not.toHaveBeenCalled();
     expect(uuidMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("link", { name: "Back to van days" }));
+    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
+    expect(screen.getByLabelText("New quantity")).toHaveValue(1.5);
+    expect(screen.getByLabelText("Reason")).toHaveValue(" bad ");
   });
 
   it("submits the selected line, entered quantity, loaded version, and one generated key", async () => {
@@ -325,7 +608,7 @@ describe("SupervisorInvoiceClient", () => {
   it("prevents duplicate button and form submissions while a correction is pending", async () => {
     let resolveCorrection!: (value: typeof correctionResponse) => void;
     api.correctInvoice.mockImplementation(() => new Promise((resolve) => { resolveCorrection = resolve; }));
-    renderInvoice();
+    renderGuardedInvoice();
     await fillCorrection();
 
     const form = screen.getByRole("button", { name: "Submit correction" }).closest("form");
@@ -335,8 +618,13 @@ describe("SupervisorInvoiceClient", () => {
 
     expect(api.correctInvoice).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button", { name: "Submit correction" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("link", { name: "Back to van days" }));
+    expect(await screen.findByRole("alertdialog", { name: "Pending change" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Discard changes and leave" })).not.toBeInTheDocument();
     resolveCorrection(correctionResponse);
     await screen.findByText("Correction confirmed");
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(router.push).not.toHaveBeenCalledWith("/supervisor/van-days");
   });
 
   it("shows the correction result and refreshed history, including excess review", async () => {
@@ -356,7 +644,7 @@ describe("SupervisorInvoiceClient", () => {
       .mockResolvedValueOnce(originalDetails)
       .mockResolvedValueOnce(correctedWithExcess);
 
-    renderInvoice();
+    renderGuardedInvoice();
     await fillCorrection();
     fireEvent.click(screen.getByRole("button", { name: "Submit correction" }));
 
@@ -371,6 +659,11 @@ describe("SupervisorInvoiceClient", () => {
     expect(screen.getByText("Only 15 bottles were delivered")).toBeInTheDocument();
     expect(api.getInvoiceDetails).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole("button", { name: /refund|apply credit/i })).not.toBeInTheDocument();
+    const cleanUnload = new Event("beforeunload", { cancelable: true });
+    fireEvent(window, cleanUnload);
+    expect(cleanUnload.defaultPrevented).toBe(false);
+    fireEvent.click(screen.getByRole("link", { name: "Back to van days" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 
   it("keeps confirmed success when the detail refresh fails and only retries the read", async () => {
@@ -415,6 +708,36 @@ describe("SupervisorInvoiceClient", () => {
     expect(statusAlert("Correction outcome unresolved")).toHaveTextContent("No receipt is available yet");
     expect(api.correctInvoice).toHaveBeenCalledTimes(1);
     expect(uuidMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a restored pending correction protected without offering discard or resubmitting", async () => {
+    savePendingCorrection();
+    renderGuardedInvoice();
+    expect(await screen.findByText(/No receipt is available yet/)).toBeInTheDocument();
+    expect(api.correctInvoice).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("link", { name: "Back to van days" }));
+    expect(await screen.findByRole("alertdialog", { name: "Pending change" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Discard changes and leave" })).not.toBeInTheDocument();
+    expect(router.push).not.toHaveBeenCalled();
+    expect(api.correctInvoice).not.toHaveBeenCalled();
+  });
+
+  it("preserves correction inputs and releases the navigation lock after a definitive rejection", async () => {
+    api.correctInvoice.mockRejectedValueOnce(new ApiClientError("forbidden", 403, "ROLE_FORBIDDEN"));
+    renderGuardedInvoice();
+    await fillCorrection({ quantity: "15", reason: "  Only 15 bottles were delivered  " });
+    fireEvent.click(screen.getByRole("button", { name: "Submit correction" }));
+    expect(await screen.findByText("You are not authorized to correct this invoice.")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("link", { name: "Back to van days" }));
+    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Invoice line")).toHaveValue(lineId);
+    expect(screen.getByLabelText("New quantity")).toHaveValue(15);
+    expect(screen.getByLabelText("Reason")).toHaveValue("  Only 15 bottles were delivered  ");
+    expect(screen.getByRole("button", { name: "Discard changes and leave" })).toBeInTheDocument();
+    expect(readPendingInvoiceCorrection(supervisorId, invoiceId)).toEqual({ status: "empty" });
+    expect(router.push).not.toHaveBeenCalled();
   });
 
   it("recovers a timed-out correction from its receipt and clears the saved operation", async () => {
@@ -562,7 +885,7 @@ describe("SupervisorInvoiceClient", () => {
       ...originalDetails,
       data: { ...originalDetails.data, invoice: { ...originalDetails.data.invoice, version: 3 } },
     });
-    renderInvoice();
+    renderGuardedInvoice();
     await fillCorrection();
     fireEvent.click(screen.getByRole("button", { name: "Submit correction" }));
 
@@ -572,6 +895,11 @@ describe("SupervisorInvoiceClient", () => {
     expect(screen.getByRole("button", { name: "Submit correction" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "I reviewed the latest invoice" }));
     expect(screen.getByRole("button", { name: "Submit correction" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("link", { name: "Back to van days" }));
+    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Invoice line")).toHaveValue(lineId);
+    expect(screen.getByLabelText("New quantity")).toHaveValue(15);
+    expect(screen.getByLabelText("Reason")).toHaveValue("Only 15 bottles were delivered");
   });
 
   it.each([
