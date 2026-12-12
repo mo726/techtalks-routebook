@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OperationReceiptResponse } from "@/lib/api/client";
 import {
+  discoverPendingSupervisorOperations,
   persistPendingSupervisorOperation,
   readPendingSupervisorOperation,
   type PendingSupervisorOperation,
@@ -355,6 +356,39 @@ describe("recoverSupervisorOperationReceipt", () => {
     await expect(recoverSupervisorOperationReceipt(operation, fetcher)).resolves.toMatchObject({
       status: "unresolved",
       reason: "invalid_operation",
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["opening balance", "opening-balance-verify", { type: "customer", customerId: "77777777-7777-4777-8777-777777777777" }],
+    ["visit assignment", "visit-assign", { type: "van-day", vanDayId: "77777777-7777-4777-8777-777777777777" }],
+  ] as const)("blocks ambiguous duplicate-key %s receipts before lookup", async (_label, kind, context) => {
+    const operation = operationFor(kind);
+    const duplicate = { ...operation, resourceContext: context } as PendingSupervisorOperation;
+    expect(persistPendingSupervisorOperation(operation)).toEqual({ status: "persisted" });
+    const duplicateKey = `routebook:pending-supervisor-operation:v1:${actorId}:${duplicate.kind}:${context.type === "customer" ? context.customerId : context.vanDayId}`;
+    window.sessionStorage.setItem(duplicateKey, JSON.stringify(duplicate));
+    expect(discoverPendingSupervisorOperations(actorId)).toMatchObject({ status: "blocked", reason: "conflict" });
+
+    const fetcher = receiptFetcher(receiptFor(operation));
+    await expect(recoverSupervisorOperationReceipt(operation, fetcher)).resolves.toMatchObject({
+      status: "unresolved",
+      reason: "operation_conflict",
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(window.sessionStorage.length).toBe(2);
+  });
+
+  it("blocks a key that is stored for another operation kind before receipt lookup", async () => {
+    const customer = operationFor("customer-create");
+    const conflictingProduct = { ...operationFor("product-create"), requestKey: customer.requestKey };
+    expect(persistPendingSupervisorOperation(customer)).toEqual({ status: "persisted" });
+    const fetcher = receiptFetcher(receiptFor(customer));
+
+    await expect(recoverSupervisorOperationReceipt(conflictingProduct, fetcher)).resolves.toMatchObject({
+      status: "unresolved",
+      reason: "operation_conflict",
     });
     expect(fetcher).not.toHaveBeenCalled();
   });

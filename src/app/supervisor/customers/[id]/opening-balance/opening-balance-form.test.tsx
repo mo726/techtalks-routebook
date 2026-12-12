@@ -1,10 +1,14 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { useState } from "react";
+import { StrictMode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CustomerAccount } from "@/lib/api/contracts/customer-account";
 import { json, mockFetch } from "../../../test-helpers";
 import { RouteBookShell } from "../../../../navigation-shell";
+import {
+  persistPendingSupervisorOperation,
+  readPendingSupervisorOperation,
+} from "@/lib/api/pending-supervisor-operation";
 
 const router = { push: vi.fn(), refresh: vi.fn() };
 vi.mock("next/navigation", () => ({ useRouter: () => router }));
@@ -60,6 +64,70 @@ const saved = {
 };
 
 let fetchMock: ReturnType<typeof mockFetch>;
+let sessionStorageDescriptor: PropertyDescriptor | undefined;
+
+function denyStorageMethod(method: "setItem" | "removeItem") {
+  sessionStorageDescriptor = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+  const storage = window.sessionStorage;
+  Object.defineProperty(window, "sessionStorage", {
+    configurable: true,
+    value: new Proxy(storage, {
+      get(target, property) {
+        if (property === method) return () => { throw new Error("denied"); };
+        const value = Reflect.get(target, property, target) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }),
+  });
+}
+
+const operationKey = "55555555-5555-4555-8555-555555555555";
+
+function pendingOpeningBalance(overrides: Partial<{
+  actorId: string;
+  customerId: string;
+  amountCents: string;
+  sourceReference: string;
+}> = {}) {
+  const actor = overrides.actorId ?? supervisorId;
+  const resourceId = overrides.customerId ?? customerId;
+  return {
+    version: 1 as const,
+    actorId: actor,
+    kind: "opening-balance-verify" as const,
+    requestKey: operationKey,
+    method: "POST" as const,
+    route: "POST /api/customers/{id}/opening-balance" as const,
+    resourceContext: { type: "customer" as const, customerId: resourceId },
+    requestPayload: {
+      amountCents: overrides.amountCents ?? "3000",
+      sourceReference: overrides.sourceReference ?? "Paper ledger 2025, page 14",
+      verified: true as const,
+    },
+    state: "unresolved" as const,
+  };
+}
+
+function openingReceipt(operation = pendingOpeningBalance()) {
+  return {
+    success: true,
+    data: {
+      requestKey: operation.requestKey,
+      methodRoute: operation.route,
+      originalStatus: 201,
+      originalResponse: {
+        success: true,
+        data: {
+          amountCents: operation.requestPayload.amountCents,
+          sourceReference: operation.requestPayload.sourceReference,
+          verifiedBy: operation.actorId,
+          verifiedAt: "2026-12-06T10:00:00.000000Z",
+        },
+      },
+      createdAt: "2026-12-06T10:00:00.000Z",
+    },
+  };
+}
 
 function routes({
   accountData = account(),
@@ -91,7 +159,7 @@ async function fillAndReview(amount = "30", source = "  Paper ledger 2025, page 
 function renderGuardedForm() {
   return render(
     <RouteBookShell role="SUPERVISOR">
-      <OpeningBalanceForm customerId={customerId} />
+      <OpeningBalanceForm actorId={supervisorId} customerId={customerId} />
     </RouteBookShell>,
   );
 }
@@ -101,7 +169,7 @@ function RemovableOpeningBalanceForm() {
   return (
     <>
       <button onClick={() => setVisible(false)} type="button">Unmount opening balance form</button>
-      {visible ? <OpeningBalanceForm customerId={customerId} /> : null}
+      {visible ? <OpeningBalanceForm actorId={supervisorId} customerId={customerId} /> : null}
     </>
   );
 }
@@ -148,16 +216,22 @@ describe("OpeningBalanceForm", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     fetchMock = mockFetch();
+    window.sessionStorage.clear();
   });
 
   afterEach(() => {
     cleanup();
+    if (sessionStorageDescriptor) {
+      Object.defineProperty(window, "sessionStorage", sessionStorageDescriptor);
+      sessionStorageDescriptor = undefined;
+    }
+    window.sessionStorage.clear();
     vi.unstubAllGlobals();
   });
 
   it("shows field errors and focuses the first problem without saving", async () => {
     routes();
-    render(<OpeningBalanceForm customerId={customerId} />);
+    render(<OpeningBalanceForm actorId={supervisorId} customerId={customerId} />);
 
     fireEvent.click(await screen.findByRole("button", { name: "Review" }));
 
@@ -398,7 +472,7 @@ describe("OpeningBalanceForm", () => {
     expect(router.push).not.toHaveBeenCalledWith(`/customers/${customerId}/account`);
   });
 
-  it("releases the navigation lock after a definitive rejection without executing the blocked route", async () => {
+  it("preserves the pending operation after an authorization rejection", async () => {
     let resolveSave!: (response: Response) => void;
     routes({ save: () => new Promise<Response>((resolve) => { resolveSave = resolve; }) });
     renderGuardedForm();
@@ -409,11 +483,12 @@ describe("OpeningBalanceForm", () => {
     expect(await screen.findByRole("alertdialog", { name: "Pending change" })).toBeInTheDocument();
 
     resolveSave(json({ success: false, error: { code: "ROLE_FORBIDDEN" } }, 403));
-    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Save opening balance" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Discard changes and leave" })).toBeInTheDocument();
+    expect(await screen.findByRole("alertdialog", { name: "Pending change" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry same request" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Discard changes and leave" })).not.toBeInTheDocument();
     expect(router.push).not.toHaveBeenCalled();
     expect(screen.getByText("$30.00")).toBeInTheDocument();
+    expect(readPendingSupervisorOperation(supervisorId, "opening-balance-verify", { type: "customer", customerId }).status).toBe("pending");
   });
 
   it("explains when the balance was locked by someone else meanwhile", async () => {
@@ -487,6 +562,33 @@ describe("OpeningBalanceForm", () => {
     expect(await screen.findByLabelText("Opening debt ($)")).toBeInTheDocument();
   });
 
+  it("keeps an unresolved operation available when account loading fails", async () => {
+    const operation = pendingOpeningBalance();
+    expect(persistPendingSupervisorOperation(operation)).toEqual({ status: "persisted" });
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === accountUrl) return json({ success: false, error: { code: "INTERNAL_ERROR" } }, 500);
+      if (url === `/api/operations/${operationKey}`) {
+        return json({ success: false, error: { code: "OPERATION_NOT_FOUND" } }, 404);
+      }
+      throw new Error(`Unexpected request ${url}`);
+    });
+    renderGuardedForm();
+
+    expect(await screen.findByText("Customer unavailable")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Saved opening-balance request" })).toBeInTheDocument();
+    expect(screen.getByText("$30.00")).toBeInTheDocument();
+    expect(screen.getByText("Paper ledger 2025, page 14")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Retry same request" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Review" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save opening balance" })).not.toBeInTheDocument();
+    expect(saveCalls()).toHaveLength(0);
+    expect(readPendingSupervisorOperation(supervisorId, operation.kind, operation.resourceContext)).toMatchObject({
+      status: "pending", operation,
+    });
+  });
+
   it("removes the opening balance dirty registration when the form unmounts", async () => {
     routes();
     render(
@@ -502,5 +604,226 @@ describe("OpeningBalanceForm", () => {
     const cleanUnload = new Event("beforeunload", { cancelable: true });
     fireEvent(window, cleanUnload);
     expect(cleanUnload.defaultPrevented).toBe(false);
+  });
+
+  it("does not persist during edit-to-review and persists the exact operation before POST", async () => {
+    let savedKey = "";
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === accountUrl) return json({ success: true, data: account() });
+      if (url === "/api/csrf") return json({ token: "csrf-token" });
+      if (url === saveUrl) {
+        savedKey = (init?.headers as Record<string, string>)["Idempotency-Key"];
+        const stored = readPendingSupervisorOperation(supervisorId, "opening-balance-verify", { type: "customer", customerId });
+        expect(stored).toMatchObject({ status: "pending", operation: {
+          requestPayload: { amountCents: "125050", sourceReference: "Paper ledger 2025, page 14", verified: true },
+        } });
+        return json(saved, 201);
+      }
+      throw new Error(`Unexpected request ${url}`);
+    });
+    renderGuardedForm();
+    await fillAndReview("$1,250.50", "  Paper ledger 2025, page 14  ");
+    expect(readPendingSupervisorOperation(supervisorId, "opening-balance-verify", { type: "customer", customerId })).toEqual({ status: "empty" });
+    expect(saveCalls()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Save opening balance" }));
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith(`/customers/${customerId}/account?openingBalance=recorded`));
+    expect(saveCalls()).toHaveLength(1);
+    expect(saveCalls()[0]?.[1]?.body).toBe(JSON.stringify({
+      amountCents: "125050", sourceReference: "Paper ledger 2025, page 14", verified: true,
+    }));
+    expect(savedKey).toMatch(/^[0-9a-f-]{36}$/);
+    expect(readPendingSupervisorOperation(supervisorId, "opening-balance-verify", { type: "customer", customerId })).toEqual({ status: "empty" });
+  });
+
+  it("uses ordinary unsaved navigation when persistence fails and the scope is verified empty", async () => {
+    denyStorageMethod("setItem");
+    routes();
+    renderGuardedForm();
+    await fillAndReview();
+    fireEvent.click(screen.getByRole("button", { name: "Save opening balance" }));
+    expect(await screen.findByText(/recovery data could not be saved/i)).toBeInTheDocument();
+    expect(saveCalls()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("link", { name: /Cedar Market account/ }));
+    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Continue editing" }));
+    expect(screen.getByRole("heading", { name: "Check before saving" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("link", { name: /Cedar Market account/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes and leave" }));
+    expect(router.push).toHaveBeenCalledWith(`/customers/${customerId}/account`);
+    expect(saveCalls()).toHaveLength(0);
+  });
+
+  it("blocks mutations and navigation when recovery storage is inaccessible", async () => {
+    sessionStorageDescriptor = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+    const storage = window.sessionStorage;
+    Object.defineProperty(window, "sessionStorage", {
+      configurable: true,
+      value: new Proxy(storage, { get(target, property) {
+        if (property === "getItem") return () => { throw new Error("denied"); };
+        const value = Reflect.get(target, property, target) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      } }),
+    });
+    routes();
+    renderGuardedForm();
+    expect(await screen.findByText(/session storage is unavailable/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Review" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("link", { name: /Cedar Market account/ }));
+    expect(await screen.findByRole("alertdialog", { name: "Pending change" })).toBeInTheDocument();
+    expect(saveCalls()).toHaveLength(0);
+  });
+
+  it("restores a dropped request for a server-locked customer and retries the exact key and payload", async () => {
+    let mutationCount = 0;
+    let key = "";
+    let accountReads = 0;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === accountUrl) {
+        accountReads += 1;
+        return json({ success: true, data: account(accountReads > 1 ? {
+          openingBalanceCents: "3000", openingBalanceSource: "Paper ledger 2025, page 14",
+          openingBalanceVerifiedBy: supervisorId, openingBalanceVerifiedAt: "2026-12-06T10:00:00.000Z",
+        } : {}) });
+      }
+      if (url === "/api/csrf") return json({ token: "csrf-token" });
+      if (url.startsWith("/api/operations/")) return json({ success: false, error: { code: "OPERATION_NOT_FOUND", retryable: false } }, 404);
+      if (url === saveUrl) {
+        mutationCount += 1;
+        key = (init?.headers as Record<string, string>)["Idempotency-Key"];
+        if (mutationCount === 1) throw new TypeError("offline");
+        return json({ success: false, error: { code: "OPENING_BALANCE_LOCKED", retryable: false } }, 409);
+      }
+      throw new Error(`Unexpected request ${url}`);
+    });
+    const first = render(<OpeningBalanceForm actorId={supervisorId} customerId={customerId} />);
+    await fillAndReview("$1,250.50", "Paper ledger 2025, page 14");
+    fireEvent.click(screen.getByRole("button", { name: "Save opening balance" }));
+    expect(await screen.findByText(/could not confirm whether the opening balance was saved/i)).toBeInTheDocument();
+    const original = readPendingSupervisorOperation(supervisorId, "opening-balance-verify", { type: "customer", customerId });
+    expect(original).toMatchObject({ status: "pending", operation: {
+      requestPayload: { amountCents: "125050", sourceReference: "Paper ledger 2025, page 14", verified: true },
+    } });
+    const originalBody = saveCalls()[0]?.[1]?.body;
+    first.unmount();
+
+    render(<OpeningBalanceForm actorId={supervisorId} customerId={customerId} />);
+    expect(await screen.findByText(/still awaiting confirmation/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry same request" })).toBeEnabled();
+    expect(saveCalls()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Retry same request" }));
+    expect(await screen.findByText(/server reports this balance is locked/i)).toBeInTheDocument();
+    expect(readPendingSupervisorOperation(supervisorId, "opening-balance-verify", { type: "customer", customerId })).toEqual(original);
+    expect(saveCalls()).toHaveLength(2);
+    expect(saveCalls().map(([, init]) => init?.body)).toEqual([originalBody, originalBody]);
+    expect(saveCalls().map(([, init]) => (init?.headers as Record<string, string>)["Idempotency-Key"]))
+      .toEqual([key, key]);
+  });
+
+  it("confirms a receipt without POST even when the account has become verified", async () => {
+    const operation = pendingOpeningBalance();
+    persistPendingSupervisorOperation(operation);
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === accountUrl) return json({ success: true, data: account({ openingBalanceVerifiedAt: "2026-12-06T10:00:00.000Z" }) });
+      if (url === `/api/operations/${operationKey}`) return json(openingReceipt(operation));
+      throw new Error(`Unexpected request ${url}`);
+    });
+    render(<OpeningBalanceForm actorId={supervisorId} customerId={customerId} />);
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith(`/customers/${customerId}/account?openingBalance=recorded`));
+    expect(saveCalls()).toHaveLength(0);
+    expect(readPendingSupervisorOperation(supervisorId, "opening-balance-verify", { type: "customer", customerId })).toEqual({ status: "empty" });
+  });
+
+  it("does not confirm an opening-balance receipt shared with another customer scope", async () => {
+    const operation = pendingOpeningBalance();
+    const otherCustomerId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const other = pendingOpeningBalance({ customerId: otherCustomerId });
+    expect(persistPendingSupervisorOperation(operation)).toEqual({ status: "persisted" });
+    window.sessionStorage.setItem(
+      `routebook:pending-supervisor-operation:v1:${supervisorId}:opening-balance-verify:${otherCustomerId}`,
+      JSON.stringify(other),
+    );
+    const otherAccountUrl = `/api/customers/${otherCustomerId}/account`;
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === otherAccountUrl) return json({ success: true, data: account() });
+      if (url.startsWith("/api/operations/")) return json(openingReceipt(operation));
+      throw new Error(`Unexpected request ${url}`);
+    });
+
+    render(<OpeningBalanceForm actorId={supervisorId} customerId={otherCustomerId} />);
+    expect(await screen.findByText(/request key is shared by multiple pending operations/i)).toBeInTheDocument();
+    expect(screen.getByLabelText("Opening debt ($)")).toBeDisabled();
+    expect(fetchMock).not.toHaveBeenCalledWith(`/api/operations/${operationKey}`, expect.anything());
+    expect(saveCalls()).toHaveLength(0);
+    expect(readPendingSupervisorOperation(supervisorId, operation.kind, operation.resourceContext)).toMatchObject({ status: "blocked", reason: "conflict" });
+    expect(window.sessionStorage.length).toBe(2);
+  });
+
+  it.each([
+    ["missing", async () => json({ success: false, error: { code: "OPERATION_NOT_FOUND", retryable: false } }, 404)],
+    ["unavailable", async () => { throw new TypeError("offline"); }],
+    ["invalid", async () => json({ ...openingReceipt(), data: { ...openingReceipt().data, requestKey: "66666666-6666-4666-8666-666666666666" } })],
+  ])("keeps a %s receipt unresolved without another POST", async (_label, receipt) => {
+    const operation = pendingOpeningBalance();
+    persistPendingSupervisorOperation(operation);
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === accountUrl) return json({ success: true, data: account() });
+      if (url === `/api/operations/${operationKey}`) return receipt();
+      throw new Error(`Unexpected request ${url}`);
+    });
+    render(<OpeningBalanceForm actorId={supervisorId} customerId={customerId} />);
+    expect(await screen.findByText(/still awaiting confirmation/i)).toBeInTheDocument();
+    expect(saveCalls()).toHaveLength(0);
+    expect(readPendingSupervisorOperation(supervisorId, "opening-balance-verify", { type: "customer", customerId })).toMatchObject({ status: "pending", operation });
+    expect(screen.getByRole("button", { name: "Retry same request" })).toBeEnabled();
+  });
+
+  it("isolates pending opening balances by actor and customer", async () => {
+    const otherCustomer = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    persistPendingSupervisorOperation(pendingOpeningBalance({ customerId: otherCustomer }));
+    fetchMock.mockImplementation(async (input) => {
+      if (String(input) === accountUrl) return json({ success: true, data: account() });
+      throw new Error(`Unexpected request ${String(input)}`);
+    });
+    render(<OpeningBalanceForm actorId={supervisorId} customerId={customerId} />);
+    expect(await screen.findByLabelText("Opening debt ($)")).toBeEnabled();
+    expect(screen.getByLabelText("Opening debt ($)")).toHaveValue("");
+    expect(fetchMock).not.toHaveBeenCalledWith(expect.stringContaining("/api/operations/"), expect.anything());
+  });
+
+  it("preserves the pending operation after an uncertain retry is rejected as already locked", async () => {
+    const operation = pendingOpeningBalance();
+    persistPendingSupervisorOperation(operation);
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === accountUrl) return json({ success: true, data: account() });
+      if (url === `/api/operations/${operationKey}`) return json({ success: false, error: { code: "OPERATION_NOT_FOUND", retryable: false } }, 404);
+      if (url === "/api/csrf") return json({ token: "csrf-token" });
+      if (url === saveUrl) return json({ success: false, error: { code: "OPENING_BALANCE_LOCKED", retryable: false } }, 409);
+      throw new Error(`Unexpected request ${url}`);
+    });
+    render(<OpeningBalanceForm actorId={supervisorId} customerId={customerId} />);
+    await screen.findByText(/still awaiting confirmation/i);
+    fireEvent.click(screen.getByRole("button", { name: "Retry same request" }));
+    expect(await screen.findByText(/server reports this balance is locked/i)).toBeInTheDocument();
+    expect(readPendingSupervisorOperation(supervisorId, "opening-balance-verify", { type: "customer", customerId })).toEqual({ status: "pending", operation });
+  });
+
+  it("does not allow Strict Mode receipt replay to submit the mutation", async () => {
+    const operation = pendingOpeningBalance();
+    persistPendingSupervisorOperation(operation);
+    fetchMock.mockImplementation(async (input) => {
+      if (String(input) === accountUrl) return json({ success: true, data: account() });
+      if (String(input) === `/api/operations/${operationKey}`) return json(openingReceipt(operation));
+      throw new Error(`Unexpected request ${String(input)}`);
+    });
+    render(<StrictMode><OpeningBalanceForm actorId={supervisorId} customerId={customerId} /></StrictMode>);
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith(`/customers/${customerId}/account?openingBalance=recorded`));
+    expect(saveCalls()).toHaveLength(0);
+    expect(readPendingSupervisorOperation(supervisorId, "opening-balance-verify", { type: "customer", customerId })).toEqual({ status: "empty" });
   });
 });

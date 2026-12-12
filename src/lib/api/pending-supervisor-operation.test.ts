@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  checkPendingSupervisorOperationKey,
   clearPendingSupervisorOperation,
   discoverPendingSupervisorOperations,
   pendingSupervisorOperationSchema,
@@ -19,6 +20,13 @@ const vanDayId = "33333333-3333-4333-8333-333333333333";
 const otherVanDayId = "44444444-4444-4444-8444-444444444444";
 const requestKey = "55555555-5555-4555-8555-555555555555";
 const otherRequestKey = "66666666-6666-4666-8666-666666666666";
+const thirdRequestKey = "77777777-7777-4777-8777-777777777777";
+const fourthRequestKey = "88888888-8888-4888-8888-888888888888";
+const fifthRequestKey = "99999999-9999-4999-8999-999999999998";
+const sixthRequestKey = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab";
+const seventhRequestKey = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc";
+const eighthRequestKey = "cccccccc-cccc-4ccc-8ccc-cccccccccccd";
+const ninthRequestKey = "dddddddd-dddd-4ddd-8ddd-ddddddddddd1";
 
 const collection: SupervisorOperationContext = { type: "collection" };
 const customerContext: SupervisorOperationContext = { type: "customer", customerId };
@@ -40,7 +48,7 @@ const operations: PendingSupervisorOperation[] = [
     version: 1,
     actorId,
     kind: "product-create",
-    requestKey,
+    requestKey: otherRequestKey,
     method: "POST",
     route: "POST /api/products",
     resourceContext: collection,
@@ -51,7 +59,7 @@ const operations: PendingSupervisorOperation[] = [
     version: 1,
     actorId,
     kind: "opening-balance-verify",
-    requestKey,
+    requestKey: thirdRequestKey,
     method: "POST",
     route: "POST /api/customers/{id}/opening-balance",
     resourceContext: customerContext,
@@ -62,7 +70,7 @@ const operations: PendingSupervisorOperation[] = [
     version: 1,
     actorId,
     kind: "van-day-create",
-    requestKey,
+    requestKey: fourthRequestKey,
     method: "POST",
     route: "POST /api/van-days",
     resourceContext: collection,
@@ -77,7 +85,7 @@ const operations: PendingSupervisorOperation[] = [
     version: 1,
     actorId,
     kind: "van-day-load-replace",
-    requestKey,
+    requestKey: fifthRequestKey,
     method: "PUT",
     route: "PUT /api/van-days/:id/load",
     resourceContext: vanDayContext,
@@ -91,7 +99,7 @@ const operations: PendingSupervisorOperation[] = [
     version: 1,
     actorId,
     kind: "visit-assign",
-    requestKey,
+    requestKey: sixthRequestKey,
     method: "POST",
     route: "POST /api/van-days/:id/visits",
     resourceContext: vanDayContext,
@@ -102,7 +110,7 @@ const operations: PendingSupervisorOperation[] = [
     version: 1,
     actorId,
     kind: "van-day-open",
-    requestKey,
+    requestKey: seventhRequestKey,
     method: "POST",
     route: "POST /api/van-days/:id/open",
     resourceContext: vanDayContext,
@@ -182,7 +190,7 @@ describe("pending supervisor operation session storage", () => {
     const restored = readPendingSupervisorOperation(actorId, operation.kind, vanDayContext);
     expect(restored).toEqual({ status: "pending", operation });
     if (restored.status === "pending") {
-      expect(restored.operation.requestKey).toBe(requestKey);
+      expect(restored.operation.requestKey).toBe(fifthRequestKey);
       expect(restored.operation.requestPayload).toEqual({
         expectedRevision: 7,
         items: [{ productId: customerId, quantity: 100 }],
@@ -210,12 +218,66 @@ describe("pending supervisor operation session storage", () => {
     expect(readPendingSupervisorOperation(actorId, operation.kind, { type: "customer", customerId: otherCustomerId })).toEqual({ status: "empty" });
   });
 
+  it("rejects a reused key across customer scopes without changing the original record", () => {
+    const original = operationFor("opening-balance-verify");
+    const duplicate = {
+      ...original,
+      resourceContext: { type: "customer" as const, customerId: otherCustomerId },
+    };
+    expect(persistPendingSupervisorOperation(original)).toEqual({ status: "persisted" });
+    const before = window.sessionStorage.getItem(storageKeyFor(original));
+
+    expect(persistPendingSupervisorOperation(duplicate)).toEqual({ status: "blocked", reason: "conflict" });
+    expect(window.sessionStorage.getItem(storageKeyFor(original))).toBe(before);
+    expect(window.sessionStorage.getItem(storageKeyFor(duplicate))).toBeNull();
+    expect(checkPendingSupervisorOperationKey(original)).toEqual({ status: "unique" });
+
+    window.sessionStorage.setItem(storageKeyFor(duplicate), JSON.stringify(duplicate));
+    expect(readPendingSupervisorOperation(actorId, original.kind, customerContext)).toMatchObject({
+      status: "blocked", reason: "conflict", requestKey: original.requestKey,
+    });
+    expect(readPendingSupervisorOperation(actorId, duplicate.kind, duplicate.resourceContext)).toMatchObject({
+      status: "blocked", reason: "conflict", requestKey: duplicate.requestKey,
+    });
+    expect(checkPendingSupervisorOperationKey(original)).toEqual({ status: "blocked", reason: "conflict" });
+  });
+
+  it("rejects a reused key across different operation kinds", () => {
+    const customer = operationFor("customer-create");
+    const product = { ...operationFor("product-create"), requestKey: customer.requestKey };
+    expect(persistPendingSupervisorOperation(customer)).toEqual({ status: "persisted" });
+    expect(persistPendingSupervisorOperation(product)).toEqual({ status: "blocked", reason: "conflict" });
+    expect(window.sessionStorage.getItem(storageKeyFor(product))).toBeNull();
+
+    expect(discoverPendingSupervisorOperations(actorId)).toMatchObject({
+      status: "pending",
+      operations: [customer],
+    });
+
+    window.sessionStorage.setItem(storageKeyFor(product), JSON.stringify(product));
+    expect(discoverPendingSupervisorOperations(actorId)).toEqual({
+      status: "blocked",
+      reason: "conflict",
+      operations: [customer, product],
+      conflictingRequestKeys: [customer.requestKey],
+    });
+  });
+
+  it("keeps different actors isolated when their request keys are identical", () => {
+    const operation = operationFor("customer-create");
+    const otherActorOperation = { ...operation, actorId: otherActorId };
+    expect(persistPendingSupervisorOperation(operation)).toEqual({ status: "persisted" });
+    expect(persistPendingSupervisorOperation(otherActorOperation)).toEqual({ status: "persisted" });
+    expect(discoverPendingSupervisorOperations(actorId)).toEqual({ status: "pending", operations: [operation] });
+    expect(discoverPendingSupervisorOperations(otherActorId)).toEqual({ status: "pending", operations: [otherActorOperation] });
+  });
+
   it("discovers all operation kinds across van days and includes day creation", () => {
     const create = operationFor("van-day-create");
     const load = operationFor("van-day-load-replace");
     const secondLoad: PendingSupervisorOperation = {
       ...load,
-      requestKey: otherRequestKey,
+      requestKey: eighthRequestKey,
       resourceContext: { type: "van-day", vanDayId: otherVanDayId },
       requestPayload: {
         expectedRevision: 12,
@@ -225,14 +287,14 @@ describe("pending supervisor operation session storage", () => {
     const visit = operationFor("visit-assign");
     const secondDayVisit: PendingSupervisorOperation = {
       ...visit,
-      requestKey: otherRequestKey,
+      requestKey: ninthRequestKey,
       resourceContext: { type: "van-day", vanDayId: otherVanDayId },
       requestPayload: { customerId: otherCustomerId },
     };
     const open = operationFor("van-day-open");
     const secondDayOpen: PendingSupervisorOperation = {
       ...open,
-      requestKey: otherRequestKey,
+      requestKey: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1",
       resourceContext: { type: "van-day", vanDayId: otherVanDayId },
       requestPayload: { expectedRevision: 15 },
     };
@@ -246,7 +308,7 @@ describe("pending supervisor operation session storage", () => {
     if (discovered.status === "pending") {
       expect(discovered.operations).toHaveLength(8);
       expect(new Set(discovered.operations.map(({ requestKey: key }) => key))).toEqual(
-        new Set([requestKey, otherRequestKey]),
+        new Set([requestKey, fourthRequestKey, fifthRequestKey, sixthRequestKey, seventhRequestKey, eighthRequestKey, ninthRequestKey, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1"]),
       );
       expect(new Set(discovered.operations.map(({ kind }) => kind))).toEqual(
         new Set(["van-day-create", "van-day-load-replace", "visit-assign", "van-day-open", "customer-create"]),
@@ -360,9 +422,12 @@ describe("pending supervisor operation session storage", () => {
 
   it("blocks unavailable storage and safely handles denied access", () => {
     const operation = operationFor("customer-create");
+    const operationKey = storageKeyFor(operation);
     expect(readPendingSupervisorOperation(actorId, operation.kind, collection, null)).toEqual({ status: "blocked", reason: "unavailable" });
     expect(persistPendingSupervisorOperation(operation, null)).toEqual({ status: "blocked", reason: "unavailable" });
     expect(readPendingSupervisorOperation(actorId, operation.kind, collection, throwingStorage({
+      length: 1,
+      key: () => operationKey,
       getItem: () => { throw new Error("denied"); },
     }))).toEqual({ status: "blocked", reason: "unavailable" });
     expect(persistPendingSupervisorOperation(operation, throwingStorage({
@@ -384,9 +449,10 @@ describe("pending supervisor operation session storage", () => {
     let readCount = 0;
     expect(persistPendingSupervisorOperation(operation, throwingStorage({
       setItem: () => undefined,
-      getItem: () => {
+      getItem: (key) => {
+        if (key !== storageKeyFor(operation)) return null;
         readCount += 1;
-        return readCount === 1 ? null : JSON.stringify({ ...operation, requestKey: otherRequestKey });
+        return readCount === 1 ? null : JSON.stringify({ ...operation, requestKey: thirdRequestKey });
       },
     }))).toEqual({ status: "blocked", reason: "unavailable" });
   });
@@ -406,13 +472,20 @@ describe("pending supervisor operation session storage", () => {
     expect(readPendingSupervisorOperation(actorId, operation.kind, collection)).toEqual({ status: "pending", operation });
   });
 
+  it("allows an identical same-scope operation to be persisted again", () => {
+    const operation = operationFor("customer-create");
+    expect(persistPendingSupervisorOperation(operation)).toEqual({ status: "persisted" });
+    expect(persistPendingSupervisorOperation(operation)).toEqual({ status: "persisted" });
+    expect(window.sessionStorage.length).toBe(1);
+  });
+
   it("clears only the operation with the matching key", () => {
     const operation = operationFor("visit-assign");
     expect(persistPendingSupervisorOperation(operation)).toEqual({ status: "persisted" });
     expect(clearPendingSupervisorOperation(actorId, operation.kind, vanDayContext, otherRequestKey)).toBe(false);
     expect(readPendingSupervisorOperation(actorId, operation.kind, vanDayContext)).toEqual({ status: "pending", operation });
 
-    expect(clearPendingSupervisorOperation(actorId, operation.kind, vanDayContext, requestKey)).toBe(true);
+    expect(clearPendingSupervisorOperation(actorId, operation.kind, vanDayContext, operation.requestKey)).toBe(true);
     expect(readPendingSupervisorOperation(actorId, operation.kind, vanDayContext)).toEqual({ status: "empty" });
   });
 
@@ -420,12 +493,28 @@ describe("pending supervisor operation session storage", () => {
     const operation = operationFor("van-day-open");
     expect(persistPendingSupervisorOperation(operation)).toEqual({ status: "persisted" });
     const failingRemoval = throwingStorage({
+      get length() { return window.sessionStorage.length; },
+      key: (index) => window.sessionStorage.key(index),
       getItem: (key) => window.sessionStorage.getItem(key),
       removeItem: () => { throw new Error("denied"); },
     });
 
-    expect(clearPendingSupervisorOperation(actorId, operation.kind, vanDayContext, requestKey, failingRemoval)).toBe(false);
+    expect(clearPendingSupervisorOperation(actorId, operation.kind, vanDayContext, operation.requestKey, failingRemoval)).toBe(false);
     expect(readPendingSupervisorOperation(actorId, operation.kind, vanDayContext)).toEqual({ status: "pending", operation });
+  });
+
+  it("does not clear either record when a key is duplicated across scopes", () => {
+    const original = operationFor("visit-assign");
+    const duplicate: PendingSupervisorOperation = {
+      ...original,
+      resourceContext: { type: "van-day", vanDayId: otherVanDayId },
+    };
+    expect(persistPendingSupervisorOperation(original)).toEqual({ status: "persisted" });
+    window.sessionStorage.setItem(storageKeyFor(duplicate), JSON.stringify(duplicate));
+
+    expect(clearPendingSupervisorOperation(actorId, original.kind, original.resourceContext, original.requestKey)).toBe(false);
+    expect(window.sessionStorage.getItem(storageKeyFor(original))).not.toBeNull();
+    expect(window.sessionStorage.getItem(storageKeyFor(duplicate))).not.toBeNull();
   });
 
   it("reports unavailable storage during server-side execution", () => {

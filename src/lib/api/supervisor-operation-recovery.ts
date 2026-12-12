@@ -11,6 +11,7 @@ import {
   type OperationReceiptResponse,
 } from "@/lib/api/client";
 import {
+  checkPendingSupervisorOperationKey,
   pendingSupervisorOperationSchema,
   type PendingSupervisorOperation,
 } from "@/lib/api/pending-supervisor-operation";
@@ -79,7 +80,15 @@ export type SupervisorOperationReceiptRecovery =
     }[keyof ConfirmationByKind]
   | {
       status: "unresolved";
-      reason: "missing" | "not_finalized" | "lookup_failed" | "invalid_receipt" | "invalid_operation";
+      reason:
+        | "missing"
+        | "not_finalized"
+        | "lookup_failed"
+        | "invalid_receipt"
+        | "invalid_operation"
+        | "operation_conflict"
+        | "storage_corrupt"
+        | "storage_unavailable";
       error?: ApiClientError;
     };
 
@@ -240,6 +249,17 @@ export async function recoverSupervisorOperationReceipt(
   const parsedOperation = pendingSupervisorOperationSchema.safeParse(pendingOperation);
   if (!parsedOperation.success || !jsonEquivalent(parsedOperation.data.requestPayload, pendingOperation.requestPayload)) {
     return unresolved("invalid_operation");
+  }
+
+  const keyCheck = checkPendingSupervisorOperationKey(parsedOperation.data);
+  if (keyCheck.status === "blocked") {
+    return unresolved(
+      keyCheck.reason === "conflict"
+        ? "operation_conflict"
+        : keyCheck.reason === "corrupt"
+          ? "storage_corrupt"
+          : "storage_unavailable",
+    );
   }
 
   let receipt: OperationReceiptResponse;

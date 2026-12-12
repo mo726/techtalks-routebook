@@ -13,7 +13,7 @@ export default async function SupervisorVanDaysPage() {
 
   return (
     <RouteBookShell role="SUPERVISOR" activePath="/supervisor/van-days">
-      <SupervisorVanDaysClient today={todayInBeirut()} />
+      <SupervisorVanDaysClient actorId={profile.id} today={todayInBeirut()} />
     </RouteBookShell>
   );
 }

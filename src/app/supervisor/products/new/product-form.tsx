@@ -8,6 +8,7 @@ import { ApiClientError } from "@/lib/api/client";
 import { createProduct } from "@/lib/api/catalog";
 import {
   clearPendingSupervisorOperation,
+  PENDING_SUPERVISOR_OPERATION_CONFLICT_MESSAGE,
   persistPendingSupervisorOperation,
   readPendingSupervisorOperation,
   type PendingSupervisorOperation,
@@ -94,9 +95,11 @@ function ProductFormForActor({ actorId }: { actorId: string }) {
     let active = true;
     const saved = readPendingSupervisorOperation(actorId, "product-create", productCollection);
     if (saved.status === "blocked") {
-      setStorageBlocked(saved.reason === "corrupt"
-        ? "Saved product recovery data is invalid. No product request was sent. Contact support before continuing."
-        : "Session storage is unavailable. Product creation is blocked until recovery storage is available.");
+      setStorageBlocked(saved.reason === "conflict"
+        ? PENDING_SUPERVISOR_OPERATION_CONFLICT_MESSAGE
+        : saved.reason === "corrupt"
+          ? "Saved product recovery data is invalid. No product request was sent. Contact support before continuing."
+          : "Session storage is unavailable. Product creation is blocked until recovery storage is available.");
       setIsRecovering(false);
       setHydratedActor(actorId);
     } else if (saved.status === "empty") {
@@ -132,6 +135,18 @@ function ProductFormForActor({ actorId }: { actorId: string }) {
           return;
         }
         if (!active || lifecycle.current !== instance || currentActor.current !== actorId) return;
+        if (result.reason === "operation_conflict") {
+          setStorageBlocked(PENDING_SUPERVISOR_OPERATION_CONFLICT_MESSAGE);
+          setIsRecovering(false);
+          return;
+        }
+        if (result.reason === "storage_corrupt" || result.reason === "storage_unavailable") {
+          setStorageBlocked(result.reason === "storage_corrupt"
+            ? "Saved product recovery data is invalid. No product request was sent. Contact support before continuing."
+            : "Session storage is unavailable. Product creation is blocked until recovery storage is available.");
+          setIsRecovering(false);
+          return;
+        }
         setIsRecovering(false);
         setRecoveryMessage("The original product request is still awaiting confirmation. You can retry the same request with its original details.");
       }).catch(() => {
@@ -190,15 +205,21 @@ function ProductFormForActor({ actorId }: { actorId: string }) {
       };
       const persisted = persistPendingSupervisorOperation(parsed);
       if (persisted.status !== "persisted") {
+        if (persisted.status === "blocked" && persisted.reason === "conflict") {
+          setStorageBlocked(PENDING_SUPERVISOR_OPERATION_CONFLICT_MESSAGE);
+          return;
+        }
         const afterFailure = readPendingSupervisorOperation(actorId, "product-create", productCollection);
         if (afterFailure.status === "empty") {
           setPersistenceError("Product recovery data could not be saved. No request was sent. Check session storage and try again.");
           return;
         }
         setStorageBlocked(afterFailure.status === "blocked"
-          ? afterFailure.reason === "corrupt"
-            ? "Saved product recovery data is invalid. No product request was sent. Contact support before continuing."
-            : "Session storage could not verify product recovery data. No request was sent; reload this page to check it again."
+          ? afterFailure.reason === "conflict"
+            ? PENDING_SUPERVISOR_OPERATION_CONFLICT_MESSAGE
+            : afterFailure.reason === "corrupt"
+              ? "Saved product recovery data is invalid. No product request was sent. Contact support before continuing."
+              : "Session storage could not verify product recovery data. No request was sent; reload this page to check it again."
           : "A product recovery record exists but could not be verified as this request. No request was sent; reload this page to recover it.");
         return;
       }
@@ -213,7 +234,9 @@ function ProductFormForActor({ actorId }: { actorId: string }) {
         verified.operation.requestPayload.unit !== parsed.requestPayload.unit ||
         verified.operation.requestPayload.priceCents !== parsed.requestPayload.priceCents
       ) {
-        setStorageBlocked("Saved product recovery data could not be verified. No request was sent.");
+        setStorageBlocked(verified.status === "blocked" && verified.reason === "conflict"
+          ? PENDING_SUPERVISOR_OPERATION_CONFLICT_MESSAGE
+          : "Saved product recovery data could not be verified. No request was sent.");
         return;
       }
       operation = verified.operation as ProductCreateOperation;
@@ -228,7 +251,9 @@ function ProductFormForActor({ actorId }: { actorId: string }) {
         verified.operation.requestPayload.unit !== operation.requestPayload.unit ||
         verified.operation.requestPayload.priceCents !== operation.requestPayload.priceCents
       ) {
-        setStorageBlocked("The saved product request could not be verified. No retry was sent.");
+        setStorageBlocked(verified.status === "blocked" && verified.reason === "conflict"
+          ? PENDING_SUPERVISOR_OPERATION_CONFLICT_MESSAGE
+          : "The saved product request could not be verified. No retry was sent.");
         return;
       }
       operation = verified.operation as ProductCreateOperation;

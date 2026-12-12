@@ -732,4 +732,32 @@ describe("ProductForm", () => {
     expect(screen.getByLabelText("Product name")).toHaveValue("");
     expect(router.push).not.toHaveBeenCalled();
   });
+
+  it("blocks a new product request when its generated key is already pending for a customer", async () => {
+    const customerOperation = {
+      version: 1 as const,
+      actorId,
+      kind: "customer-create" as const,
+      requestKey: pendingKey,
+      method: "POST" as const,
+      route: "POST /api/customers" as const,
+      resourceContext: { type: "collection" as const },
+      requestPayload: { name: "Cedar Market", location: "Beirut" },
+      state: "unresolved" as const,
+    };
+    expect(persistPendingSupervisorOperation(customerOperation)).toEqual({ status: "persisted" });
+    vi.spyOn(globalThis.crypto, "randomUUID").mockReturnValue(pendingKey as `${string}-${string}-${string}-${string}-${string}`);
+    productRoutes(() => json({ success: true, data: { product } }, 201));
+    render(<ProductForm actorId={actorId} />);
+    await waitFor(() => expect(screen.getByLabelText("Product name")).toBeEnabled());
+    fillProduct("Spring water", "bottle", "1.25");
+    fireEvent.click(screen.getByRole("button", { name: "Create product" }));
+
+    expect(await screen.findByText(/request key is shared by multiple pending operations/i)).toBeInTheDocument();
+    expect(createCalls()).toHaveLength(0);
+    expect(readPendingSupervisorOperation(actorId, "customer-create", { type: "collection" })).toMatchObject({
+      status: "pending", operation: customerOperation,
+    });
+    expect(readPendingSupervisorOperation(actorId, "product-create", { type: "collection" })).toEqual({ status: "empty" });
+  });
 });
