@@ -28,11 +28,12 @@ describe("supervisor van-day page authorization", () => {
   });
 
   it("renders the supervisor shell and supplies the Beirut business date", async () => {
-    profileMock.mockResolvedValue({ id: "supervisor", role: "SUPERVISOR", active: true });
+    profileMock.mockResolvedValue({ id: "99999999-9999-4999-8999-999999999999", role: "SUPERVISOR", active: true });
     const shell = await SupervisorVanDaysPage();
     const shellProps = (shell as React.ReactElement<{ activePath: string; children: React.ReactNode }>).props;
-    const clientProps = (shellProps.children as React.ReactElement<{ today: string }>).props;
+    const clientProps = (shellProps.children as React.ReactElement<{ actorId: string; today: string }>).props;
     expect(shellProps.activePath).toBe("/supervisor/van-days");
     expect(clientProps.today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(clientProps.actorId).toBe("99999999-9999-4999-8999-999999999999");
   });
 });
