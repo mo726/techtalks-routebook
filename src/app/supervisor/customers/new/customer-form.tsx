@@ -1,9 +1,10 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState, type FormEvent } from "react";
 import { Alert, Button, Input } from "@/components/ui";
+import { GuardedLink, useUnsavedChanges } from "@/components/unsaved-changes";
+import { ApiClientError } from "@/lib/api/client";
 import { createCustomer } from "@/lib/api/catalog";
 import {
   PageHeader,
@@ -17,6 +18,10 @@ import {
 
 type Field = "name" | "location";
 type FieldErrors = Partial<Record<Field, string>>;
+type CustomerCreateOperation = {
+  body: { name: string; location: string };
+  key: string;
+};
 
 const limits: Record<Field, number> = { name: 160, location: 240 };
 
@@ -41,8 +46,16 @@ export function CustomerForm() {
   const [errors, setErrors] = useState<FieldErrors>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [pendingOperation, setPendingOperation] = useState<CustomerCreateOperation | null>(null);
+  const [createdSuccessfully, setCreatedSuccessfully] = useState(false);
+  useUnsavedChanges(
+    "customer-create",
+    !createdSuccessfully && (values.name !== "" || values.location !== ""),
+    isSaving || Boolean(pendingOperation),
+  );
 
   function update(field: Field, value: string) {
+    if (isSaving || pendingOperation) return;
     setValues((current) => ({ ...current, [field]: value }));
     if (errors[field]) setErrors((current) => ({ ...current, [field]: undefined }));
   }
@@ -52,21 +65,30 @@ export function CustomerForm() {
     if (isSaving) return;
     setSubmitError(null);
 
-    const validation = validateCustomer(values);
-    setErrors(validation);
-    if (Object.keys(validation).length > 0) {
-      focusAfterRender(() => focusFirstInvalid(formRef.current));
-      return;
+    let operation = pendingOperation;
+    if (!operation) {
+      const validation = validateCustomer(values);
+      setErrors(validation);
+      if (Object.keys(validation).length > 0) {
+        focusAfterRender(() => focusFirstInvalid(formRef.current));
+        return;
+      }
+
+      const body = { name: values.name.trim(), location: values.location.trim() };
+      operation = { body, key: keyFor(body) };
     }
 
-    const body = { name: values.name.trim(), location: values.location.trim() };
     setIsSaving(true);
     try {
-      await createCustomer(body, keyFor(body));
+      await createCustomer(operation.body, operation.key);
+      setCreatedSuccessfully(true);
+      setPendingOperation(null);
+      setIsSaving(false);
       router.push("/supervisor/customers?created=1");
       router.refresh();
     } catch (error) {
       setSubmitError(catalogErrorMessage(error, "The customer could not be created. Try again."));
+      setPendingOperation(error instanceof ApiClientError && error.uncertain ? operation : null);
       setIsSaving(false);
       // The submit button was disabled while saving; give keyboard focus back.
       focusAfterRender(() => submitRef.current?.focus());
@@ -89,6 +111,7 @@ export function CustomerForm() {
       >
         <Input
           autoComplete="organization"
+          disabled={isSaving || Boolean(pendingOperation)}
           error={errors.name}
           label="Customer name"
           maxLength={limits.name}
@@ -98,6 +121,7 @@ export function CustomerForm() {
           value={values.name}
         />
         <Input
+          disabled={isSaving || Boolean(pendingOperation)}
           error={errors.location}
           hint="Area, street or landmark the driver will recognise."
           label="Location"
@@ -109,11 +133,11 @@ export function CustomerForm() {
         />
         {submitError ? <Alert variant="error">{submitError}</Alert> : null}
         <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-          <Link className={linkButtonClasses.secondary} href="/supervisor/customers">
+          <GuardedLink className={linkButtonClasses.secondary} href="/supervisor/customers">
             Cancel
-          </Link>
+          </GuardedLink>
           <Button loading={isSaving} ref={submitRef} type="submit">
-            {isSaving ? "Saving..." : "Create customer"}
+            {isSaving ? "Saving..." : pendingOperation ? "Retry same request" : "Create customer"}
           </Button>
         </div>
       </form>

@@ -4,8 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiClientError } from "@/lib/api/client";
 import type { VanDayRecord } from "@/lib/api/supervisor-van-days";
 import { SupervisorVanDaysClient } from "./van-days-client";
+import { RouteBookShell } from "../../navigation-shell";
 
-const { api } = vi.hoisted(() => ({
+const { api, navigation } = vi.hoisted(() => ({
   api: {
     getVanDays: vi.fn(),
     getVanDaySnapshot: vi.fn(),
@@ -16,12 +17,19 @@ const { api } = vi.hoisted(() => ({
     assignVanDayVisit: vi.fn(),
     openVanDay: vi.fn(),
   },
+  navigation: { push: vi.fn(), replace: vi.fn(), refresh: vi.fn() },
 }));
 
 vi.mock("@/lib/api/supervisor-van-days", () => api);
+vi.mock("next/navigation", () => ({ useRouter: () => navigation }));
 vi.mock("next/link", () => ({
-  default: ({ children, href, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => (
-    <a href={href} {...props}>{children}</a>
+  default: ({ children, href, onClick, onNavigate, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { onNavigate?: (event: { preventDefault: () => void }) => void }) => (
+    <a href={href} {...props} onClick={(event) => {
+      onClick?.(event);
+      if (!event.defaultPrevented) onNavigate?.({ preventDefault: () => event.preventDefault() });
+      if (!event.defaultPrevented) navigation.push(href);
+      event.preventDefault();
+    }}>{children}</a>
   ),
 }));
 
@@ -317,6 +325,185 @@ describe("SupervisorVanDaysClient", () => {
     expect(await screen.findByLabelText("Active customer")).toBeEnabled();
     expect(api.getCustomersPage).toHaveBeenCalledTimes(2);
     expect(api.getProductsPage).toHaveBeenCalledTimes(2);
+  });
+
+  it("warns before application navigation when a PREPARING load has unsaved quantities", async () => {
+    render(
+      <RouteBookShell role="SUPERVISOR">
+        <SupervisorVanDaysClient today="2026-06-01" />
+      </RouteBookShell>,
+    );
+    await screen.findByRole("heading", { name: "VAN-A" });
+    await addProductRow();
+    fireEvent.change(screen.getByLabelText("Product 1"), { target: { value: productId } });
+    fireEvent.change(screen.getByLabelText("Opening quantity"), { target: { value: "10" } });
+
+    const productsLink = screen.getByRole("link", { name: "Products" });
+    const unloadEvent = new Event("beforeunload", { cancelable: true });
+    fireEvent(window, unloadEvent);
+    expect(unloadEvent.defaultPrevented).toBe(true);
+    fireEvent.click(productsLink);
+
+    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Unsaved changes" })).toHaveFocus();
+    expect(screen.getByLabelText("Opening quantity")).toHaveValue(10);
+    expect(navigation.push).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Continue editing" }));
+    expect(productsLink).toHaveFocus();
+    expect(screen.getByLabelText("Opening quantity")).toHaveValue(10);
+    fireEvent.click(productsLink);
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes and leave" }));
+    expect(navigation.push).toHaveBeenCalledWith("/supervisor/products");
+    expect(api.replaceVanDayLoad).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "explicit zero", quantity: "0" },
+    { label: "invalid raw input", quantity: "1.5" },
+    { label: "incomplete input", quantity: "" },
+  ])("protects $label in an unsaved load draft", async ({ quantity }) => {
+    render(
+      <RouteBookShell role="SUPERVISOR">
+        <SupervisorVanDaysClient today="2026-06-01" />
+      </RouteBookShell>,
+    );
+    await screen.findByRole("heading", { name: "VAN-A" });
+    await addProductRow();
+    fireEvent.change(screen.getByLabelText("Product 1"), { target: { value: productId } });
+    fireEvent.change(screen.getByLabelText("Opening quantity"), { target: { value: quantity } });
+    fireEvent.click(screen.getByRole("link", { name: "Products" }));
+
+    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Opening quantity")).toHaveValue(quantity === "" ? null : Number(quantity));
+  });
+
+  it("does not warn for initial values or a draft reverted to its saved load, and removes beforeunload on unmount", async () => {
+    const savedDay: VanDayRecord = {
+      ...makeDay(),
+      load: [{ productId, productName: product.name, unit: product.unit, quantity: 5 }],
+    };
+    installApi([savedDay]);
+    const { unmount } = render(
+      <RouteBookShell role="SUPERVISOR">
+        <SupervisorVanDaysClient today="2026-06-01" />
+      </RouteBookShell>,
+    );
+    await screen.findByRole("heading", { name: "VAN-A" });
+    const quantity = await screen.findByLabelText("Opening quantity");
+    const cleanUnload = new Event("beforeunload", { cancelable: true });
+    fireEvent(window, cleanUnload);
+    expect(cleanUnload.defaultPrevented).toBe(false);
+
+    fireEvent.change(quantity, { target: { value: "6" } });
+    fireEvent.change(quantity, { target: { value: "5" } });
+    const revertedUnload = new Event("beforeunload", { cancelable: true });
+    fireEvent(window, revertedUnload);
+    expect(revertedUnload.defaultPrevented).toBe(false);
+    fireEvent.click(screen.getByRole("link", { name: "Products" }));
+    expect(screen.queryByRole("alertdialog", { name: "Unsaved changes" })).not.toBeInTheDocument();
+    expect(navigation.push).toHaveBeenCalledWith("/supervisor/products");
+
+    unmount();
+    const unmountedUnload = new Event("beforeunload", { cancelable: true });
+    fireEvent(window, unmountedUnload);
+    expect(unmountedUnload.defaultPrevented).toBe(false);
+  });
+
+  it("keeps other van-day drafts protected when one day's load saves successfully", async () => {
+    installApi([makeDay(), makeDay(secondDayId, "VAN-B")]);
+    render(
+      <RouteBookShell role="SUPERVISOR">
+        <SupervisorVanDaysClient today="2026-06-01" />
+      </RouteBookShell>,
+    );
+    await screen.findByRole("heading", { name: "VAN-A" });
+    await addProductRow();
+    fireEvent.change(screen.getByLabelText("Product 1"), { target: { value: productId } });
+    fireEvent.change(screen.getByLabelText("Opening quantity"), { target: { value: "10" } });
+    fireEvent.click(screen.getByRole("button", { name: /VAN-B/ }));
+    await screen.findByRole("heading", { name: "VAN-B" });
+    await addProductRow();
+    fireEvent.change(screen.getByLabelText("Product 1"), { target: { value: productId } });
+    fireEvent.change(screen.getByLabelText("Opening quantity"), { target: { value: "20" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save opening load" }));
+    expect(await screen.findByText("The full opening load has been replaced.")).toBeInTheDocument();
+
+    const unloadEvent = new Event("beforeunload", { cancelable: true });
+    fireEvent(window, unloadEvent);
+    expect(unloadEvent.defaultPrevented).toBe(true);
+    fireEvent.click(screen.getByRole("link", { name: "Products" }));
+    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Continue editing" }));
+    fireEvent.click(screen.getByRole("button", { name: /VAN-A/ }));
+    await screen.findByRole("heading", { name: "VAN-A" });
+    expect(screen.getByLabelText("Opening quantity")).toHaveValue(10);
+  });
+
+  it("keeps a draft protected when an authoritative refresh makes the van day read-only", async () => {
+    render(
+      <RouteBookShell role="SUPERVISOR">
+        <SupervisorVanDaysClient today="2026-06-01" />
+      </RouteBookShell>,
+    );
+    await screen.findByRole("heading", { name: "VAN-A" });
+    await addProductRow();
+    fireEvent.change(screen.getByLabelText("Product 1"), { target: { value: productId } });
+    fireEvent.change(screen.getByLabelText("Opening quantity"), { target: { value: "10" } });
+    currentDays = [{
+      ...makeDay(),
+      state: "OPEN" as const,
+      revision: 2,
+      load: [{ productId, quantity: 5, productName: product.name, unit: product.unit }],
+    }];
+
+    fireEvent(window, new Event("focus"));
+    expect(await screen.findByText("This van day has been opened. Load and visit changes are disabled.")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Opening quantity")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("link", { name: "Products" }));
+
+    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
+  });
+
+  it("preserves dirty state after a failed save and blocks navigation during an uncertain save", async () => {
+    api.replaceVanDayLoad.mockRejectedValueOnce(new ApiClientError("Rejected", 503, "TEMPORARY_DATABASE_FAILURE"));
+    render(
+      <RouteBookShell role="SUPERVISOR">
+        <SupervisorVanDaysClient today="2026-06-01" />
+      </RouteBookShell>,
+    );
+    await screen.findByRole("heading", { name: "VAN-A" });
+    await addProductRow();
+    fireEvent.change(screen.getByLabelText("Product 1"), { target: { value: productId } });
+    fireEvent.change(screen.getByLabelText("Opening quantity"), { target: { value: "10" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save opening load" }));
+    expect(await screen.findByText("The change could not be completed.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("link", { name: "Products" }));
+    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Continue editing" }));
+
+    api.replaceVanDayLoad.mockRejectedValueOnce(new ApiClientError("Uncertain", 0, "NETWORK_ERROR", true));
+    fireEvent.click(screen.getByRole("button", { name: "Save opening load" }));
+    expect(await screen.findByText("The request may have been saved. Retry the exact same request to safely confirm its result.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("link", { name: "Products" }));
+    expect(await screen.findByRole("alertdialog", { name: "Pending change" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Discard changes and leave" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry the same request" })).toBeInTheDocument();
+    expect(navigation.push).not.toHaveBeenCalled();
+  });
+
+  it.each(["OPEN", "CLOSED"] as const)("does not warn for a read-only %s van day", async (state) => {
+    installApi([{ ...makeDay(), state }]);
+    render(
+      <RouteBookShell role="SUPERVISOR">
+        <SupervisorVanDaysClient today="2026-06-01" />
+      </RouteBookShell>,
+    );
+    await screen.findByRole("heading", { name: "VAN-A" });
+    expect(screen.queryByLabelText("Opening quantity")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("link", { name: "Products" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(navigation.push).toHaveBeenCalledWith("/supervisor/products");
   });
 
   it("creates a day using the editable business date and active driver selection", async () => {

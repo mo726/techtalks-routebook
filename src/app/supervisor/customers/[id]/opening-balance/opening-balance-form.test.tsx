@@ -1,14 +1,20 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CustomerAccount } from "@/lib/api/contracts/customer-account";
 import { json, mockFetch } from "../../../test-helpers";
+import { RouteBookShell } from "../../../../navigation-shell";
 
 const router = { push: vi.fn(), refresh: vi.fn() };
 vi.mock("next/navigation", () => ({ useRouter: () => router }));
 vi.mock("next/link", () => ({
-  default: ({ children, href, ...props }: { children: React.ReactNode; href: string }) => (
-    <a href={href} {...props}>
+  default: ({ children, href, onNavigate, ...props }: { children: React.ReactNode; href: string; onNavigate?: (event: { preventDefault: () => void }) => void }) => (
+    <a href={href} {...props} onClick={(event) => {
+      onNavigate?.({ preventDefault: () => event.preventDefault() });
+      if (!event.defaultPrevented) router.push(href);
+      event.preventDefault();
+    }}>
       {children}
     </a>
   ),
@@ -82,6 +88,24 @@ async function fillAndReview(amount = "30", source = "  Paper ledger 2025, page 
   fireEvent.click(screen.getByRole("button", { name: "Review" }));
 }
 
+function renderGuardedForm() {
+  return render(
+    <RouteBookShell role="SUPERVISOR">
+      <OpeningBalanceForm customerId={customerId} />
+    </RouteBookShell>,
+  );
+}
+
+function RemovableOpeningBalanceForm() {
+  const [visible, setVisible] = useState(true);
+  return (
+    <>
+      <button onClick={() => setVisible(false)} type="button">Unmount opening balance form</button>
+      {visible ? <OpeningBalanceForm customerId={customerId} /> : null}
+    </>
+  );
+}
+
 describe("validateOpeningBalance", () => {
   const valid = { amount: "30", source: "Paper ledger", verified: true };
 
@@ -143,9 +167,129 @@ describe("OpeningBalanceForm", () => {
     expect(saveCalls()).toHaveLength(0);
   });
 
+  it("keeps invalid values dirty after review validation fails", async () => {
+    routes();
+    renderGuardedForm();
+    fireEvent.change(await screen.findByLabelText("Opening debt ($)"), { target: { value: "30.005" } });
+    fireEvent.change(screen.getByLabelText("Source reference"), { target: { value: "  " } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "I checked this amount against the source records." }));
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    expect(await screen.findByText("Enter an amount in dollars with up to two decimals, such as 30.00.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("link", { name: "Cancel" }));
+
+    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Opening debt ($)")).toHaveValue("30.005");
+    expect(screen.getByLabelText("Source reference")).toHaveValue("  ");
+    expect(saveCalls()).toHaveLength(0);
+  });
+
+  it("warns before Cancel leaves edited opening balance values", async () => {
+    routes();
+    renderGuardedForm();
+    fireEvent.change(await screen.findByLabelText("Opening debt ($)"), { target: { value: " 12.50 " } });
+    fireEvent.change(screen.getByLabelText("Source reference"), { target: { value: "  Paper ledger 2025  " } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "I checked this amount against the source records." }));
+    fireEvent.click(screen.getByRole("link", { name: "Cancel" }));
+
+    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Opening debt ($)")).toHaveValue(" 12.50 ");
+    expect(screen.getByLabelText("Source reference")).toHaveValue("  Paper ledger 2025  ");
+    expect(screen.getByRole("checkbox", { name: "I checked this amount against the source records." })).toBeChecked();
+    expect(router.push).not.toHaveBeenCalled();
+  });
+
+  it("allows Cancel on an untouched opening balance form without a warning", async () => {
+    routes();
+    renderGuardedForm();
+    fireEvent.click(await screen.findByRole("link", { name: "Cancel" }));
+
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(router.push).toHaveBeenCalledWith(`/customers/${customerId}/account`);
+  });
+
+  it.each([
+    { field: "Opening debt ($)", value: "30" },
+    { field: "Source reference", value: "Paper ledger 2025" },
+    { field: "I checked this amount against the source records.", value: "checked" },
+  ])("protects edits to $field", async ({ field, value }) => {
+    routes();
+    renderGuardedForm();
+    if (value === "checked") {
+      fireEvent.click(await screen.findByRole("checkbox", { name: field }));
+    } else {
+      fireEvent.change(await screen.findByLabelText(field), { target: { value } });
+    }
+    fireEvent.click(screen.getByRole("link", { name: "Cancel" }));
+
+    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
+    expect(router.push).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { field: "Opening debt ($)", value: "  " },
+    { field: "Opening debt ($)", value: "30.005" },
+    { field: "Source reference", value: "   " },
+  ])("protects raw invalid or incomplete $field input", async ({ field, value }) => {
+    routes();
+    renderGuardedForm();
+    fireEvent.change(await screen.findByLabelText(field), { target: { value } });
+    fireEvent.click(screen.getByRole("link", { name: "Cancel" }));
+    await screen.findByRole("alertdialog", { name: "Unsaved changes" });
+    fireEvent.click(screen.getByRole("button", { name: "Continue editing" }));
+
+    expect(screen.getByLabelText(field)).toHaveValue(value);
+    expect(screen.getByRole("link", { name: "Cancel" })).toHaveFocus();
+  });
+
+  it("does not warn when all values are reverted to their initial values", async () => {
+    routes();
+    renderGuardedForm();
+    await fillAndReview("12.50", "Paper ledger 2025, page 14");
+    fireEvent.click(screen.getByRole("button", { name: "Go back and edit" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Opening debt ($)"), { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("Source reference"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "I checked this amount against the source records." }));
+    fireEvent.click(screen.getByRole("link", { name: "Cancel" }));
+
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(router.push).toHaveBeenCalledWith(`/customers/${customerId}/account`);
+  });
+
+  it("discards reviewed opening balance values only after confirmation and without saving", async () => {
+    routes();
+    renderGuardedForm();
+    await fillAndReview("30", "Paper ledger 2025, page 14");
+    fireEvent.click(screen.getByRole("link", { name: /Cedar Market account/ }));
+    await screen.findByRole("alertdialog", { name: "Unsaved changes" });
+    expect(router.push).not.toHaveBeenCalled();
+    expect(saveCalls()).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes and leave" }));
+    expect(router.push).toHaveBeenCalledWith(`/customers/${customerId}/account`);
+    expect(saveCalls()).toHaveLength(0);
+  });
+
+  it("warns before leaving the review stage and keeps that stage when editing continues", async () => {
+    routes();
+    renderGuardedForm();
+    await fillAndReview("12.50", "  Paper ledger 2025, page 14  ");
+    fireEvent.click(screen.getByRole("link", { name: /Cedar Market account/ }));
+
+    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Check before saving" })).toBeInTheDocument();
+    expect(router.push).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Continue editing" }));
+    expect(screen.getByRole("heading", { name: "Check before saving" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Go back and edit" }));
+    expect(screen.getByLabelText("Opening debt ($)")).toHaveValue("12.50");
+    expect(screen.getByLabelText("Source reference")).toHaveValue("  Paper ledger 2025, page 14  ");
+    expect(screen.getByRole("checkbox", { name: "I checked this amount against the source records." })).toBeChecked();
+  });
+
   it("reviews, then records the verified opening balance and returns to the account", async () => {
     routes();
-    render(<OpeningBalanceForm customerId={customerId} />);
+    renderGuardedForm();
 
     await fillAndReview();
 
@@ -175,16 +319,20 @@ describe("OpeningBalanceForm", () => {
     const headers = init?.headers as Record<string, string>;
     expect(headers["X-CSRF-Token"]).toBe("csrf-token");
     expect(headers["Idempotency-Key"]).toMatch(/^[0-9a-f-]{36}$/);
+    const unloadEvent = new Event("beforeunload", { cancelable: true });
+    fireEvent(window, unloadEvent);
+    expect(unloadEvent.defaultPrevented).toBe(false);
   });
 
   it("goes back to the form with the entered values kept", async () => {
     routes();
-    render(<OpeningBalanceForm customerId={customerId} />);
+    renderGuardedForm();
     await fillAndReview("12.50");
 
     fireEvent.click(await screen.findByRole("button", { name: "Go back and edit" }));
 
     expect(screen.getByLabelText("Opening debt ($)")).toHaveValue("12.50");
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     await waitFor(() => expect(screen.getByLabelText("Opening debt ($)")).toHaveFocus());
   });
 
@@ -197,20 +345,75 @@ describe("OpeningBalanceForm", () => {
         return json(saved, 201);
       },
     });
-    render(<OpeningBalanceForm customerId={customerId} />);
+    renderGuardedForm();
     await fillAndReview();
 
     fireEvent.click(await screen.findByRole("button", { name: "Save opening balance" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("it will not be recorded twice");
+    expect(screen.getByRole("button", { name: "Retry same request" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Go back and edit" })).toBeDisabled();
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Save opening balance" })).toHaveFocus(),
+      expect(screen.getByRole("button", { name: "Retry same request" })).toHaveFocus(),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Save opening balance" }));
+    fireEvent.click(screen.getByRole("link", { name: /Cedar Market account/ }));
+    expect(await screen.findByRole("alertdialog", { name: "Pending change" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Discard changes and leave" })).not.toBeInTheDocument();
+    expect(saveCalls()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Stay on this page" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry same request" }));
 
     await waitFor(() => expect(router.push).toHaveBeenCalled());
-    const keys = saveCalls().map(([, init]) => (init?.headers as Record<string, string>)["Idempotency-Key"]);
+    const requests = saveCalls();
+    const keys = requests.map(([, init]) => (init?.headers as Record<string, string>)["Idempotency-Key"]);
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBe(keys[1]);
+    expect(requests.map(([, init]) => init?.body)).toEqual([
+      JSON.stringify({ amountCents: "3000", sourceReference: "Paper ledger 2025, page 14", verified: true }),
+      JSON.stringify({ amountCents: "3000", sourceReference: "Paper ledger 2025, page 14", verified: true }),
+    ]);
+  });
+
+  it("blocks navigation and duplicate saves while an opening balance request is pending", async () => {
+    let resolveSave!: (response: Response) => void;
+    routes({ save: () => new Promise<Response>((resolve) => { resolveSave = resolve; }) });
+    renderGuardedForm();
+    await fillAndReview();
+    fireEvent.click(screen.getByRole("button", { name: "Save opening balance" }));
+    await waitFor(() => expect(saveCalls()).toHaveLength(1));
+
+    const saveButton = screen.getByRole("button", { name: "Saving..." });
+    expect(saveButton).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Go back and edit" })).toBeDisabled();
+    fireEvent.click(saveButton);
+    expect(saveCalls()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("link", { name: /Cedar Market account/ }));
+    expect(await screen.findByRole("alertdialog", { name: "Pending change" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Discard changes and leave" })).not.toBeInTheDocument();
+
+    resolveSave(json(saved, 201));
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith(
+      `/customers/${customerId}/account?openingBalance=recorded`,
+    ));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(router.push).not.toHaveBeenCalledWith(`/customers/${customerId}/account`);
+  });
+
+  it("releases the navigation lock after a definitive rejection without executing the blocked route", async () => {
+    let resolveSave!: (response: Response) => void;
+    routes({ save: () => new Promise<Response>((resolve) => { resolveSave = resolve; }) });
+    renderGuardedForm();
+    await fillAndReview();
+    fireEvent.click(screen.getByRole("button", { name: "Save opening balance" }));
+    await waitFor(() => expect(saveCalls()).toHaveLength(1));
+    fireEvent.click(screen.getByRole("link", { name: /Cedar Market account/ }));
+    expect(await screen.findByRole("alertdialog", { name: "Pending change" })).toBeInTheDocument();
+
+    resolveSave(json({ success: false, error: { code: "ROLE_FORBIDDEN" } }, 403));
+    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save opening balance" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Discard changes and leave" })).toBeInTheDocument();
+    expect(router.push).not.toHaveBeenCalled();
+    expect(screen.getByText("$30.00")).toBeInTheDocument();
   });
 
   it("explains when the balance was locked by someone else meanwhile", async () => {
@@ -218,7 +421,7 @@ describe("OpeningBalanceForm", () => {
       save: () =>
         json({ success: false, error: { code: "OPENING_BALANCE_LOCKED", message: "locked" } }, 409),
     });
-    render(<OpeningBalanceForm customerId={customerId} />);
+    renderGuardedForm();
     await fillAndReview();
 
     fireEvent.click(await screen.findByRole("button", { name: "Save opening balance" }));
@@ -232,6 +435,9 @@ describe("OpeningBalanceForm", () => {
       `/customers/${customerId}/account`,
     );
     expect(router.push).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("link", { name: "View the customer account" }));
+    expect(await screen.findByRole("alertdialog", { name: "Unsaved changes" })).toBeInTheDocument();
+    expect(router.push).not.toHaveBeenCalled();
   });
 
   it("does not offer the form once the balance is verified", async () => {
@@ -244,19 +450,23 @@ describe("OpeningBalanceForm", () => {
         openingBalanceVerifiedAt: "2026-12-01T09:00:00.000Z",
       }),
     });
-    render(<OpeningBalanceForm customerId={customerId} />);
+    renderGuardedForm();
 
     expect(await screen.findByText("Opening balance already recorded")).toBeInTheDocument();
     expect(screen.getByText(/\$30\.00 was verified by Rana Haddad/)).toBeInTheDocument();
     expect(screen.queryByLabelText("Opening debt ($)")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("link", { name: "Back to customer account" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 
   it("does not offer the form once the customer has an invoice", async () => {
     routes({ accountData: account({ nextInvoiceCursor: "more" }) });
-    render(<OpeningBalanceForm customerId={customerId} />);
+    renderGuardedForm();
 
     expect(await screen.findByText("Opening balance can no longer be recorded")).toBeInTheDocument();
     expect(screen.queryByLabelText("Opening debt ($)")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("link", { name: "Back to customer account" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 
   it("shows a retryable error when the customer cannot be loaded", async () => {
@@ -266,11 +476,31 @@ describe("OpeningBalanceForm", () => {
       if (attempt === 1) return json({ success: false, error: { code: "INTERNAL_ERROR" } }, 500);
       return json({ success: true, data: account() });
     });
-    render(<OpeningBalanceForm customerId={customerId} />);
+    renderGuardedForm();
 
     expect(await screen.findByText("Customer unavailable")).toBeInTheDocument();
+    const unloadEvent = new Event("beforeunload", { cancelable: true });
+    fireEvent(window, unloadEvent);
+    expect(unloadEvent.defaultPrevented).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
     expect(await screen.findByLabelText("Opening debt ($)")).toBeInTheDocument();
+  });
+
+  it("removes the opening balance dirty registration when the form unmounts", async () => {
+    routes();
+    render(
+      <RouteBookShell role="SUPERVISOR">
+        <RemovableOpeningBalanceForm />
+      </RouteBookShell>,
+    );
+    fireEvent.change(await screen.findByLabelText("Opening debt ($)"), { target: { value: "30" } });
+    const dirtyUnload = new Event("beforeunload", { cancelable: true });
+    fireEvent(window, dirtyUnload);
+    expect(dirtyUnload.defaultPrevented).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Unmount opening balance form" }));
+    const cleanUnload = new Event("beforeunload", { cancelable: true });
+    fireEvent(window, cleanUnload);
+    expect(cleanUnload.defaultPrevented).toBe(false);
   });
 });

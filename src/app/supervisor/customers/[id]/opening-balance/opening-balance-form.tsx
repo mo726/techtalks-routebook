@@ -1,9 +1,9 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Alert, Button, ErrorState, Input, LoadingState, Textarea } from "@/components/ui";
+import { GuardedLink, useUnsavedChanges } from "@/components/unsaved-changes";
 import { verifyOpeningBalance } from "@/lib/api/catalog";
 import { ApiClientError, getCustomerAccount } from "@/lib/api/client";
 import type { CustomerAccount } from "@/lib/api/contracts/customer-account";
@@ -23,6 +23,10 @@ import {
 type Field = "amount" | "source" | "verified";
 type FieldErrors = Partial<Record<Field, string>>;
 type FormValues = { amount: string; source: string; verified: boolean };
+type OpeningBalanceOperation = {
+  body: { amountCents: string; sourceReference: string; verified: true };
+  key: string;
+};
 
 const SOURCE_MIN = 5;
 const SOURCE_MAX = 500;
@@ -84,7 +88,7 @@ function saveErrorMessage(error: unknown) {
       return "This customer could not be found.";
     }
     if (error.uncertain) {
-      return "RouteBook could not confirm whether the opening balance was saved. Press Save again: it will not be recorded twice.";
+      return "RouteBook could not confirm whether the opening balance was saved. Retry the same request; it will not be recorded twice.";
     }
   }
   return catalogErrorMessage(error, "The opening balance could not be saved. Try again.");
@@ -107,6 +111,14 @@ export function OpeningBalanceForm({ customerId }: { customerId: string }) {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isLocked, setIsLocked] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [pendingOperation, setPendingOperation] = useState<OpeningBalanceOperation | null>(null);
+  const [createdSuccessfully, setCreatedSuccessfully] = useState(false);
+
+  useUnsavedChanges(
+    `opening-balance-${customerId}`,
+    !createdSuccessfully && (values.amount !== "" || values.source !== "" || values.verified),
+    isSaving || Boolean(pendingOperation),
+  );
 
   const [reloadToken, setReloadToken] = useState(0);
 
@@ -122,12 +134,14 @@ export function OpeningBalanceForm({ customerId }: { customerId: string }) {
   }, [customerId, reloadToken]);
 
   function update<K extends Field>(field: K, value: FormValues[K]) {
+    if (isSaving || pendingOperation) return;
     setValues((current) => ({ ...current, [field]: value }));
     if (errors[field]) setErrors((current) => ({ ...current, [field]: undefined }));
   }
 
   function review(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isSaving || pendingOperation) return;
     const result = validateOpeningBalance(values);
     setErrors(result.errors);
     if (Object.keys(result.errors).length > 0 || result.amountCents === null) {
@@ -141,6 +155,7 @@ export function OpeningBalanceForm({ customerId }: { customerId: string }) {
   }
 
   function backToEdit() {
+    if (isSaving || pendingOperation) return;
     setStep("edit");
     setSaveError(null);
     focusAfterRender(() => document.getElementById("opening-balance-amount")?.focus());
@@ -148,19 +163,27 @@ export function OpeningBalanceForm({ customerId }: { customerId: string }) {
 
   async function save() {
     if (isSaving || amountCents === null) return;
-    const body = {
-      amountCents,
-      sourceReference: values.source.trim(),
-      verified: true as const,
-    };
+    let operation = pendingOperation;
+    if (!operation) {
+      const body = {
+        amountCents,
+        sourceReference: values.source.trim(),
+        verified: true as const,
+      };
+      operation = { body, key: keyFor(body) };
+    }
     setIsSaving(true);
     setSaveError(null);
     try {
-      await verifyOpeningBalance(customerId, body, keyFor(body));
+      await verifyOpeningBalance(customerId, operation.body, operation.key);
+      setCreatedSuccessfully(true);
+      setPendingOperation(null);
+      setIsSaving(false);
       router.push(`${accountHref}?openingBalance=recorded`);
       router.refresh();
     } catch (error) {
       setIsLocked(error instanceof ApiClientError && error.code === "OPENING_BALANCE_LOCKED");
+      setPendingOperation(error instanceof ApiClientError && error.uncertain ? operation : null);
       setSaveError(saveErrorMessage(error));
       setIsSaving(false);
       focusAfterRender(() => (saveRef.current ?? reviewHeadingRef.current)?.focus());
@@ -193,9 +216,9 @@ export function OpeningBalanceForm({ customerId }: { customerId: string }) {
     />
   );
   const backToAccount = (
-    <Link className={linkButtonClasses.secondary} href={accountHref}>
+    <GuardedLink className={linkButtonClasses.secondary} href={accountHref}>
       Back to customer account
-    </Link>
+    </GuardedLink>
   );
 
   if (account.openingBalanceVerifiedAt) {
@@ -245,6 +268,7 @@ export function OpeningBalanceForm({ customerId }: { customerId: string }) {
           ref={formRef}
         >
           <Input
+            disabled={isSaving || Boolean(pendingOperation)}
             error={errors.amount}
             hint="The verified amount the customer owed before RouteBook, in US dollars."
             id="opening-balance-amount"
@@ -257,6 +281,7 @@ export function OpeningBalanceForm({ customerId }: { customerId: string }) {
             value={values.amount}
           />
           <Textarea
+            disabled={isSaving || Boolean(pendingOperation)}
             error={errors.source}
             hint={
               <>
@@ -283,6 +308,7 @@ export function OpeningBalanceForm({ customerId }: { customerId: string }) {
                 aria-invalid={errors.verified ? true : undefined}
                 checked={values.verified}
                 className="mt-0.5 size-5 shrink-0 rounded border-slate-300 accent-blue-700"
+                disabled={isSaving || Boolean(pendingOperation)}
                 name="verified"
                 onChange={(event) => update("verified", event.target.checked)}
                 type="checkbox"
@@ -296,10 +322,10 @@ export function OpeningBalanceForm({ customerId }: { customerId: string }) {
             ) : null}
           </div>
           <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-            <Link className={linkButtonClasses.secondary} href={accountHref}>
+            <GuardedLink className={linkButtonClasses.secondary} href={accountHref}>
               Cancel
-            </Link>
-            <Button type="submit">Review</Button>
+            </GuardedLink>
+            <Button disabled={isSaving || Boolean(pendingOperation)} type="submit">Review</Button>
           </div>
         </form>
       ) : (
@@ -341,19 +367,19 @@ export function OpeningBalanceForm({ customerId }: { customerId: string }) {
             <Alert variant="error">
               {saveError}{" "}
               {isLocked ? (
-                <Link className="font-semibold underline" href={accountHref}>
+                <GuardedLink className="font-semibold underline" href={accountHref}>
                   View the customer account
-                </Link>
+                </GuardedLink>
               ) : null}
             </Alert>
           ) : null}
           <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-            <Button disabled={isSaving} onClick={backToEdit} variant="secondary">
+            <Button disabled={isSaving || Boolean(pendingOperation)} onClick={backToEdit} variant="secondary">
               Go back and edit
             </Button>
             {isLocked ? null : (
               <Button loading={isSaving} onClick={() => void save()} ref={saveRef}>
-                {isSaving ? "Saving..." : "Save opening balance"}
+                {isSaving ? "Saving..." : pendingOperation ? "Retry same request" : "Save opening balance"}
               </Button>
             )}
           </div>

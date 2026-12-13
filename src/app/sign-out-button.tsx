@@ -3,9 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui";
+import { useUnsavedNavigation } from "@/components/unsaved-changes";
 
 export function SignOutButton() {
   const router = useRouter();
+  const requestLeave = useUnsavedNavigation();
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -54,6 +56,11 @@ export function SignOutButton() {
     }
   }
 
+  function handleSignOut(event: React.MouseEvent<HTMLButtonElement>) {
+    if (requestLeave(() => { void signOut(); }, event.currentTarget)) return;
+    void signOut();
+  }
+
   return (
     <div className="flex items-center gap-3" ref={containerRef}>
       {errorMessage ? (
@@ -61,7 +68,7 @@ export function SignOutButton() {
           {errorMessage}
         </span>
       ) : null}
-      <Button loading={isSigningOut} onClick={signOut} size="sm" variant="secondary">
+      <Button loading={isSigningOut} onClick={handleSignOut} size="sm" variant="secondary">
         {isSigningOut ? "Signing out..." : "Sign out"}
       </Button>
     </div>
