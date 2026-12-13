@@ -23,6 +23,11 @@ users, URL query overrides, a superuser runtime login, and an admin connection t
 superuser. It verifies `current_database()`, `current_user`, the runtime role membership, and the
 server address before fixture SQL runs. It never reads `DATABASE_URL` or falls back to it.
 
+The GitHub Actions job sets `TEST_ALLOW_DOCKER_SERVICE_ADDRESS=true` for its isolated PostgreSQL
+service. The connection URL must still use localhost and all database, role, and privilege checks
+remain enabled; the flag only permits PostgreSQL's private Docker bridge address as the server-side
+address reported by `inet_server_addr()`.
+
 PowerShell example (replace the placeholders locally; do not paste real credentials into source):
 
 ```powershell
