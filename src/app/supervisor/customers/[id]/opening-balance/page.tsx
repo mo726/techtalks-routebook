@@ -24,7 +24,7 @@ export default async function OpeningBalancePage({ params }: PageProps) {
 
   return (
     <RouteBookShell role="SUPERVISOR" activePath="/supervisor/customers">
-      <OpeningBalanceForm customerId={id.toLowerCase()} />
+      <OpeningBalanceForm actorId={profile.id} customerId={id.toLowerCase()} />
     </RouteBookShell>
   );
 }
