@@ -108,7 +108,7 @@ export async function GET() {
         version: row.invoice_version,
         totalCents: total.toString(),
         paidCents: paid.toString(),
-        balanceCents: (total - paid).toString(),
+        balanceCents: (total > paid ? total - paid : 0n).toString(),
       };
     }
 
