@@ -12,13 +12,16 @@ function createPool(): Pool {
     throw new Error("DATABASE_URL is required for staff profile access.");
   }
 
+  const isProduction = process.env.NODE_ENV === "production";
+  const ca = process.env.DATABASE_SSL_CA?.trim();
+  if (isProduction && !ca) {
+    throw new Error("DATABASE_SSL_CA is required for verified PostgreSQL TLS in production.");
+  }
+
   return new Pool({
     connectionString,
     max: 1,
-    ssl:
-      process.env.NODE_ENV === "production"
-        ? { rejectUnauthorized: true }
-        : undefined,
+    ssl: isProduction ? { rejectUnauthorized: true, ca } : undefined,
   });
 }
 
