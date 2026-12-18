@@ -13,13 +13,15 @@
 | Team members | Jad Youssef el Issa, Mohammad Sayed Ahmad, Mahdi Amin Harissa, Mostafa Borshalli, Nour Komayha |
 | Responsibilities | Mohammad coordinates review and unresolved decisions. Implementation area owners are TBD by the team at M1. No individual implementation assignments have been confirmed. |
 | TDD version | 1.1 |
-| Last updated | 2026-11-19 |
+| Last updated | 2026-12-18 |
 | PRD reference | PRD-Improved model v1.1; document dated 2026-11-17; current content retrieved 2026-11-19 (page edit metadata: 2026-11-19T16:51:43.390Z). [Open PRD v1.1](https://app.notion.com/p/41bf70cb83b2806ba962f1a6eaafd56c) |
 | Review status | Draft for team review. The referenced PRD remains marked Draft. Review approval has not been verified. |
 
 ### Revision Record
 
 This revision supersedes TDD v1.0 as the working design and aligns it with PRD Improved model v1.1. Mohammad identifies this as Mahdi’s recent revision; editor identity is user-reported. Added customer account history, verified opening-debt provenance, explicit multiple-payment contracts, and excess-payment review instead of automatic credit classification. Added tests T-15 through T-18 and expanded T-11. The PRD remains Draft; this update does not assert approval or implementation.
+
+**RB-70 closeout revision — 2026-12-18.** Recorded six operating assumptions as unconfirmed, aligned BR-10 wording with the implemented invoice-correction flow, checked API-09 and API-11 route contracts against `src/app/api`, and linked evidence for the relevant Sprint 4 tests and Jira/GitHub state. Distributor and team approval remain pending.
 
 ### Executive Technical Summary
 
@@ -375,7 +377,7 @@ All routes use /api. Protected GET responses use Cache-Control: private, no-stor
 | API-06 | GET, POST /van-days/{id}/visits | Supervisor writes, assigned driver reads | Assign a shop; R1 |
 | API-07 | POST /van-days/{id}/open | Supervisor | Freeze load/assignments and open day, expected revision; R2 |
 | API-08 | GET /van-days/{id}/stock | Scoped staff | Current stock; R2 |
-| API-09 | POST /invoices; GET /invoices/{id} | Assigned driver creates; scoped staff reads | Sale and invoice lines/history; R3 |
+| API-09 | POST /driver/sales; GET /invoices/{id} | Assigned driver creates; scoped staff reads | Sale and invoice lines/history; R3 |
 | API-10 | POST /invoices/{id}/payments | Assigned driver | Record cash against open-day invoice; R4 |
 | API-11 | POST /invoices/{id}/corrections | Supervisor | Correct one line quantity with reason/version; R4 |
 | API-12 | GET /van-days/{id}/reconciliation; POST /van-days/{id}/close | Supervisor | Preview or saved closing, then final counts; R5 |
@@ -390,7 +392,7 @@ GET /van-days includes staff choices only in supervisor responses, allowing driv
 
 #### API-09 - Create invoice
 
-**POST /api/invoices.** Requires a verified driver assigned to the visit's day, which must be OPEN. Body contains visitId UUID and 1-50 distinct lines, each with productId UUID, quantity integer 1-1,000,000 and expectedUnitPriceCents decimal string. Maximum request body is 64 KiB. The server reads product prices and rejects a changed displayed price with 409 PRICE_CHANGED so the driver can review it. It stores the current price as the invoice-line snapshot. Posted quantities cannot exceed available stock.
+**POST /api/driver/sales.** Requires a verified driver assigned to the visit's day, which must be OPEN. Body contains visitId UUID and 1-50 distinct lines, each with productId UUID, quantity integer 1-1,000,000 and expectedUnitPriceCents decimal string. Maximum request body is 64 KiB. The server reads product prices and rejects a changed displayed price with 409 PRICE_CHANGED so the driver can review it. It stores the current price as the invoice-line snapshot. Posted quantities cannot exceed available stock. This is the implemented API-09 sale route; the resulting invoice is read at GET /api/invoices/{id}.
 
 **Success 201.** Return invoice ID/number, version=1, line amounts, totalCents, paidCents, balanceCents and affected available quantities. Insert invoice and all lines, increment day revision, and commit the receipt atomically. There is exactly one invoice per visit. A multi-line failure rolls back the whole invoice. A distinct-key second invoice on the same visit returns 409 VISIT_ALREADY_INVOICED.
 
@@ -528,7 +530,7 @@ The draft blocks reopening closed days, changing an opened load, replacing poste
 
 ### 8.2 Minimum Coverage by Concern
 
-Use unit tests for formulas, validation and outstanding/excess formatting. Use real PostgreSQL for locks, constraints, rollback, receipts and authorization; mocks cannot establish these guarantees. Playwright covers the full browser journey with two staff roles. Manually test keyboard navigation, visible focus, labelled controls, clear pending/error states, and forms at 360-pixel mobile and desktop widths. Refresh and sign-out should not expose another user's cached data. The table lists planned tests; none are claimed as executed implementation tests.
+Use unit tests for formulas, validation and outstanding/excess formatting. Use real PostgreSQL for locks, constraints, rollback, receipts and authorization; mocks cannot establish these guarantees. Playwright covers the full browser journey with two staff roles. Manually test keyboard navigation, visible focus, labelled controls, clear pending/error states, and forms at 360-pixel mobile and desktop widths. Refresh and sign-out should not expose another user's cached data. Test code and current CI outcomes are recorded in [Sprint 4 test evidence](docs/qa/sprint4-test-evidence.md). A merged test or green integration job does not establish that every manual or live end-to-end check passed.
 
 ### 8.3 Primary MVP Acceptance Test
 
@@ -599,69 +601,86 @@ The proposed repository name is routebook; its location is TBD by Mohammad at M1
 | Managed Auth with private SQL schema | Alternative is custom credential/session storage | Auth handles credentials. Application still owns record-level authorization and needs service availability. |
 | Freeze closed days; flag excess for review | PRD v1.1 requires preserved payments and review without automatic refunds or credit application | Preserve daily snapshots and cash. Closed-day collection restrictions remain provisional pending confirmation of cross-day payment requirements. |
 
-### 10.3 Open Questions
+### 10.3 Product Decisions and Assumptions
 
-**PRD BR-10 ambiguity.** BR-10 says stock follows actual delivered quantity confirmed by the driver, while the main PRD test deliberately records 20 instead of 15 and expects stock 80 until a supervisor corrects it to 85. This design follows the explicit test: stock uses confirmed invoice quantities, then authorized corrections. It does not add an independent delivered-quantity field. Confirm this interpretation with the team before implementing R2/R3; if separate physical-delivery confirmation is intended, revise the schema, API and acceptance checkpoints together.
+**Decision record - 2026-12-18.** No recorded distributor decision was available. These interim assumptions describe current implementation and keep the PRD, TDD, tests and code aligned. The linked Notion PRD and interview findings and Jira RB-70 were checked on 2026-12-18; they contain no distributor approval. No distributor or team member is recorded as approving them. Confirm before a pilot; if an answer differs, update the PRD, API, schema, authorization rules and tests together.
 
-**Cross-day payments and opening debt.** Confirm whether “later” payments may occur after closing and how old debt is collected. Same-open-day multiple payments are fully designed; cross-day collection and legacy-debt allocation remain blocking product decisions for those paths. Verify customer-history visibility and the handling of mistakes in already verified opening debt before the data baseline.
+| Decision area | Interim assumption retained | Technical consequence and follow-up |
+|---|---|---|
+| BR-10: stock versus delivered quantity | A confirmed invoice quantity reduces stock. A supervisor corrects a mistaken quantity to the actual delivered quantity; invoice and stock update together with an audit record. | API-09 records the entered invoice quantity; API-11 is the correction path. No separate delivery-quantity field exists. Validate the 20-entered/15-delivered scenario with the distributor. |
+| Payment on a later visit or day | Payment is accepted only against an invoice while its original van day is OPEN. Cross-day collection is not supported. | API-10 locks the invoice and original day. Supporting later-day collections requires a collection-day field, actor/assignment authorization, day-level cash reconciliation and new lock rules. Confirm before adding it. |
+| Opening debt verification, collection and mistakes | A supervisor verifies a source-backed opening amount once, before the first invoice. It becomes read-only. Opening debt is not cash, cannot be collected through the invoice payment API and has no in-app correction path after verification. | API-16 records source, verifier and time; it rejects a second verification and any customer with an invoice. Confirm the approver, source records, collection/allocation policy and controlled correction procedure. |
+| Excess payment after correction | Preserve the original payment and derive an excess-pending-review flag. Do not issue an automatic refund or apply it as customer credit. | API-11 and account/reconciliation reads expose the flag. There is no disposition endpoint. Confirm the final financial treatment before building one. |
+| Driver visibility of customer history | Drivers may read account history only for customers assigned to their OPEN van day. Supervisors may read business history. | Enforce the assignment in server queries and authorization tests; do not rely on UI filtering. Validate this visibility rule with a driver and distributor. |
+| Units, currency and business scope | Quantities are whole units, money is USD stored in integer cents, and one distributor is served per deployment. | Existing quantity validation, integer-cent money helpers and single-tenant schema retain these limits. Fractional units, currency conversion and multiple businesses per deployment remain out of scope unless approved. |
 
+**Additional implementation assumptions.** Zero-quantity sale lines are rejected; a posted invoice has no cancellation endpoint. Invoice corrections require an OPEN day; closed-day corrections are not available in the app. These restrictions match current validation and authorization. They remain provisional until the distributor reviews cancellation and late-correction examples.
 
-| Open item | Proposed next action | Owner | Target resolution |
+| Remaining review item | Evidence / next action | Owner | Target |
 |---|---|---|---|
-| PRD/TDD review and implementation authorization | Record actual team and TechTalks review decisions; reconcile this draft with any requested changes | Mohammad | Before M4 completion |
-| Operational rules - whole units, USD cash, single business, excess-payment disposition, zero-quantity cancellation, late corrections and old-debt collection | Walk through examples with the distributor. Approve the proposed restrictions or amend PRD/API/schema together | Mohammad with team | Before M2 baseline |
-| Connectivity and deployment readiness | Check representative stops, select plans, verify exact versions, assign owners and establish real-data retention/backup objectives if planning a pilot | Mohammad coordinates | Hosting/version choices at M1; operational checks before M4/pilot |
+| Distributor decision review | Confirm the six assumptions above and record who agreed and when; otherwise keep them explicitly unconfirmed. | Mohammad with distributor | Before pilot |
+| Whole-team PRD/TDD review and implementation authorization | Review this draft and record requested changes or approval; no approval is claimed here. | Whole team | Before calling M4 reviewed |
+| Release readiness | Run full T-03 on a clean disposable demo project; rehearse export and restore into a separate database; confirm plan eligibility and obtain the RB-69 settings review. | Mohammad and designated reviewer | Before external demo sign-off |
 
 ## 11. Implementation Readiness & Milestones
 
-| Milestone | Deliverable | Completion condition |
+**Status record - 2026-12-18.** The core application is implemented and deployed; the original first-implementation-slice plan is historical. M4 documentation is prepared for team review. Product approval and full release acceptance are not claimed.
+
+| Milestone | Current evidence | Remaining condition |
 |---|---|---|
-| M1 - Architecture baseline | Confirmed stack, architecture, repository and ownership | Team selects exact package versions and hosting plans and assigns implementation owners |
-| M2 - Data and contracts | ERD, migrations design and contracts | Operational decisions approved and all R1-R5 paths supported |
-| M3 - Security and quality | Permission tests, race/failure strategy and fixtures | Review agrees controls and measurable expected results |
-| M4 - Development readiness | Reviewed TDD and deployment plan | Blocking questions resolved and required implementation authorization recorded |
+| M1 - Architecture baseline | Next.js app, same-origin Route Handlers, PostgreSQL and Supabase Auth are present in the repository; the live demo runs on Vercel. | Team review of selected plans, versions and ownership is pending. |
+| M2 - Data and contracts | Migrations 0001-0004, API contracts and automated database tests are in the repository. API-09 is reconciled to POST /api/driver/sales. | The six operating assumptions in Section 10.3 remain unconfirmed by the distributor. |
+| M3 - Security and quality | CI workflow and integration suite exist. On main commit 984032b, the integration job passed; the unit/component job exposed a van-day recovery test that clicked before its button was enabled. RB-70 adds a readiness wait and a targeted run passed; full PR CI remains the release gate. | Obtain green checks for the RB-70 pull request and confirm the main-branch run. |
+| M4 - Development readiness | PRD/TDD assumptions, test evidence and sprint report are prepared in this revision. Vercel production and authenticated role checks are documented under RB-69. | Distributor/team review, full T-03 on a clean disposable database, backup/restore into a separate database and reviewer sign-off remain pending. |
 
-**First implementation slice.** After authorization, implement staff sign-in, supervisor opening load, a driver sale and payment, and a read-only summary using real PostgreSQL. Use the 100 -> 80 bottles and $15 cash/$5 debt checkpoint. Next add the audited correction and closing to complete T-03. This slice spans UI, API, permissions and data.
-
-**Known blockers.** PRD review status remains Draft, implementation authorization is unverified, and operational rules/hosting assignments in Section 10.3 need confirmation. Drafting this design records a proposal and does not claim those milestones are complete.
+**Release gate.** Keep the demo in review status until the open items in Section 10.3 and RB-69 are resolved. Do not treat this technical draft or the Jira Done status of test-code stories as proof that the complete live T-03 journey or restore rehearsal passed.
 
 ## 12. Final Review Checklist
 
+**Checkbox rule.** A checked item means the referenced document or test evidence exists. It does not imply stakeholder approval or a complete production acceptance run.
+
 ### Product Alignment
 
-- [ ] Correct PRD version reviewed and approved by the required reviewers.
-- [x] Major components are mapped to R1-R5.
-- [x] PRD exclusions remain outside the designed workflow.
+- [x] PRD v1.1 is linked and its R1-R5 requirements are mapped to the design.
+- [x] PRD exclusions are reflected in the designed workflow.
+- [x] Six dated interim assumptions are recorded in both PRD and TDD with their unconfirmed status.
+- [ ] Distributor confirmation of the six operating assumptions is recorded.
+- [ ] Required PRD/TDD team review and approval are recorded.
 
 ### Design Completeness
 
-- [x] Stack choices and trade-offs are recorded as draft decisions.
-- [x] Architecture and ER diagrams match the described tables and boundaries.
-- [x] Schema includes keys, fields, constraints and relationship cardinalities.
-- [x] Transactions, concurrent updates, retries and unknown outcomes are addressed.
-- [x] Critical API contracts specify input, output, permissions and failure behavior.
+- [x] Stack choices and trade-offs are documented as a draft.
+- [x] Architecture, ER diagrams, schema fields and relationship constraints are documented.
+- [x] Transaction, concurrency, retry and unknown-outcome behavior is documented.
+- [x] Critical API contracts name current routes, inputs, permissions and failure behavior.
+- [x] API-09 sale route matches POST /api/driver/sales in the repository.
 
-### Security, Testing & Operations
+### Security, Testing and Operations
 
-- [x] Identity, server authorization and minimum-data controls are documented.
-- [x] State transitions and relevant failure cases are defined.
-- [x] Planned tests cover the main journey and negative cases.
-- [x] Repository, migration, release and recovery procedures are specified.
+- [x] Identity, server-side authorization and privacy controls are documented.
+- [x] State transitions and relevant failure cases are documented.
+- [x] Test code and CI outcomes for RB-60, T-02/T-07, T-11, T-14, T-15 and the T-03 browser test are linked in docs/qa/sprint4-test-evidence.md.
+- [x] Migration, deployment and rollback instructions are documented.
 - [x] Examples use synthetic data and contain no credentials.
-- [x] Risks and unresolved decisions have owners and milestones.
-- [ ] Selected plans, package versions and environment setup verified by the team.
+- [ ] Full T-03 browser journey passes against a fresh disposable DEMO database.
+- [ ] Backup/export is restored and verified in a separate database.
+- [ ] Selected plan eligibility, package versions and environment setup are confirmed by the team.
+- [ ] RB-69 settings review is recorded by its assigned reviewer.
 
-### Team Review
+### Sprint and Team Review
 
-| Team member | Review responsibility | Notes | Date |
+- [x] Sprint 4 Jira status snapshot and merged PR links are in docs/sprint-4-final-report.md.
+- [ ] Whole-team review comments and requested changes are resolved.
+
+| Reviewer | Review responsibility | Status | Date |
 |---|---|---|---|
 | Mohammad Sayed Ahmad | Coordinate consistency and submission | Pending | Pending |
-| Jad Youssef el Issa | Technical review; implementation area TBD | Pending | Pending |
-| Mahdi Amin Harissa | Technical review; implementation area TBD | Pending | Pending |
-| Mostafa Borshalli | Technical review; implementation area TBD | Pending | Pending |
-| Nour Komayha | Technical review; implementation area TBD | Pending | Pending |
+| Jad Youssef el Issa | Technical review | Pending | Pending |
+| Mahdi Amin Harissa | Technical review | Pending | Pending |
+| Mostafa Borshalli | Technical review and RB-69 settings review | Pending | Pending |
+| Nour Komayha | Technical review | Pending | Pending |
 
-**Final team status.** Draft for review. **Version submitted.** None recorded. **Outstanding blockers.** See Section 10.3. Checked items indicate coverage in this document, not an implemented or tested application.
+**Final team status.** Draft ready for team review, not approved. The test evidence distinguishes merged test code and passing CI jobs from the full live T-03 and restore checks, which remain pending. See Section 10.3 and the RB-69 release checklist.
 
 ## Sources and Design References
 
