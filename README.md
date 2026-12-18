@@ -249,3 +249,41 @@ GitHub Actions runs lint, type checking, unit and component tests, and a product
 pull requests targeting `main` and pushes to `main`. A separate job starts a disposable PostgreSQL
 17 database, applies the migrations, and runs the PostgreSQL integration tests. Both jobs use only
 throwaway test values and no Supabase service-role key.
+
+## RB-69 Production demo
+
+The demo is live at <https://techtalks-routebook-three.vercel.app> on Vercel
+Node.js 24.x. It uses the synthetic-data Supabase project; migrations 0001–0004
+are applied, the application database login inherits `routebook_runtime`, and
+the `routebook` schema is not exposed through the Supabase Data API.
+
+The Vercel team is on Hobby ($0/month; personal, non-commercial use only; see
+[Hobby plan details](https://vercel.com/docs/plans/hobby)). The Supabase
+project is documented as Free ($0/month); Free projects have no automatic
+backups and may pause after a week of inactivity ([pricing](https://supabase.com/pricing),
+[backup policy](https://supabase.com/kb/faqs/platform/free-plan-backups)). Confirm
+the TechTalks demo use fits Vercel Hobby before sharing it externally; otherwise
+choose a suitable paid plan.
+
+Configure these names in the Vercel Production environment: `DATABASE_URL`,
+`DATABASE_SSL_CA`, `NEXT_PUBLIC_SUPABASE_URL`,
+`NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `APP_ORIGIN`, and `CSRF_SECRET`. Do not
+add `MIGRATION_DATABASE_URL` or `SUPABASE_SERVICE_ROLE_KEY` to Vercel. The
+application pool verifies Postgres TLS against `DATABASE_SSL_CA`; do not turn
+off certificate verification.
+
+Production checks on 2026-12-18: Vercel reports Node.js 24.x; `/` redirects
+guests to `/login`; `/login` and `/api/csrf` return 200; unauthenticated
+`/api/me` and `/api/van-days` return 401 with `private, no-store` caching. A
+synthetic invalid sign-in reaches Auth and returns 401. The restricted
+database login can make a verified TLS connection and read the staff-profile
+schema. The `routebook` Data API schema request is denied.
+
+RB-69 is not complete yet. The current database has staff profiles but no
+Cedar Market or Bottle seed records, so the authenticated supervisor/driver
+smoke test and Cedar Market flow still need to run after seeding with private,
+demo-only credentials. Export the database and test restoring it into a
+separate database; the Supabase Free plan has no scheduled backups. Record the
+Vercel plan/cost and obtain Mostafa's settings review before closing the issue.
+The TLS pool fix is deployed as a Vercel CLI hotfix and must be merged to
+`main` to keep future GitHub deployments in sync.
