@@ -6,7 +6,7 @@
 
 - RB-60 added the GitHub Actions workflow in [PR #27](https://github.com/mo726/techtalks-routebook/pull/27). Its `checks` and `integration` jobs passed in [run 48276348635](https://github.com/mo726/techtalks-routebook/actions/runs/48276348635).
 - The last fully green main-branch CI run before the RB-69 evidence-doc merge was [run 50333875081](https://github.com/mo726/techtalks-routebook/actions/runs/50333875081), on commit `2c0caa1`.
-- Main commit `984032b` has a passing [integration job](https://github.com/mo726/techtalks-routebook/actions/runs/50342841364/job/155299657294). The `checks` job failed one unit test: the van-day recovery test clicked **Review and confirm opening** before the asynchronous driver/day state had enabled the control, so it could not find **Confirm and open**. RB-70 adds waits for both controls to become enabled. The complete `van-days-client.test.tsx` file then passed locally: 67 tests passed. The full pull-request CI run remains the final check for this fix.
+- Main commit `984032b` has a passing [integration job](https://github.com/mo726/techtalks-routebook/actions/runs/50342841364/job/155299657294). The `checks` job failed one unit test: the van-day recovery test clicked **Review and confirm opening** before the asynchronous driver/day state had enabled the control, so it could not find **Confirm and open**. RB-70 adds waits for both controls to become enabled. The complete `van-days-client.test.tsx` file then passed locally: 67 tests passed. PR #35 checks and integration jobs passed; both jobs also passed on merge commit 3d4adb0.
 
 ## Acceptance-test map
 
