@@ -279,11 +279,17 @@ synthetic invalid sign-in reaches Auth and returns 401. The restricted
 database login can make a verified TLS connection and read the staff-profile
 schema. The `routebook` Data API schema request is denied.
 
-RB-69 is not complete yet. The current database has staff profiles but no
-Cedar Market or Bottle seed records, so the authenticated supervisor/driver
-smoke test and Cedar Market flow still need to run after seeding with private,
-demo-only credentials. Export the database and test restoring it into a
-separate database; the Supabase Free plan has no scheduled backups. Record the
-Vercel plan/cost and obtain Mostafa's settings review before closing the issue.
+Authenticated smoke checks on 2026-12-18 passed for both the supervisor and
+driver accounts: sign-in succeeded, `/api/me` returned 200, sign-out returned
+204, and `/api/me` returned 401 afterwards. Cedar Market and Bottle synthetic
+catalog records were added through the supervisor API.
+
+RB-69 is not complete yet. All three active driver profiles already have an
+active van day, and the tested driver is assigned to an OPEN day. Do not reuse
+or close those days for T-03. Run the Cedar Market flow in a clean disposable
+demo project with a seeded driver and an unused E2E van code. Export the
+database and test restoring it into a separate database; the Supabase Free
+plan has no automatic backups. Record the Vercel plan/cost and obtain Mostafa's
+settings review before closing the issue.
 The TLS pool fix is deployed as a Vercel CLI hotfix and must be merged to
 `main` to keep future GitHub deployments in sync.
