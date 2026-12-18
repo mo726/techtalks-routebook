@@ -257,6 +257,14 @@ Node.js 24.x. It uses the synthetic-data Supabase project; migrations 0001–000
 are applied, the application database login inherits `routebook_runtime`, and
 the `routebook` schema is not exposed through the Supabase Data API.
 
+The Vercel team is on Hobby ($0/month; personal, non-commercial use only; see
+[Hobby plan details](https://vercel.com/docs/plans/hobby)). The Supabase
+project is documented as Free ($0/month); Free projects have no automatic
+backups and may pause after a week of inactivity ([pricing](https://supabase.com/pricing),
+[backup policy](https://supabase.com/kb/faqs/platform/free-plan-backups)). Confirm
+the TechTalks demo use fits Vercel Hobby before sharing it externally; otherwise
+choose a suitable paid plan.
+
 Configure these names in the Vercel Production environment: `DATABASE_URL`,
 `DATABASE_SSL_CA`, `NEXT_PUBLIC_SUPABASE_URL`,
 `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `APP_ORIGIN`, and `CSRF_SECRET`. Do not
