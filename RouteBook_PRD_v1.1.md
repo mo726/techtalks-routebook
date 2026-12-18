@@ -15,9 +15,9 @@ Source: [PRD-Improved model](https://app.notion.com/p/41bf70cb83b2806ba962f1a6ea
 | Team leader | Mohammad Sayed Ahmad |
 | Team members | Jad Youssef el Issa, Mohammad Sayed Ahmad, Mahdi Amin Harissa, Mostafa Borshalli, Nour Komayha |
 | PRD version | 1.1 |
-| Last updated | 2026-11-17 |
+| Last updated | 2026-12-18 |
 | Discovery & Validation document | RouteBook — User Interviews and Validation Findings |
-| Review status | Draft for team review |
+| Review status | Draft for team review; interim product assumptions dated 2026-12-18 remain unconfirmed |
 
 **Executive summary.** A van-sales driver can record a payment at a shop and still leave without a reliable count of what remains in the van. RouteBook connects each online sale and payment to the van load so the driver can check available stock and the supervisor can explain stock, cash, and customer balances at day’s end. RouteBook also maintains customer account records, including invoice history, payment history, outstanding amounts, and verified opening balances for existing customer debts.
 
@@ -155,7 +155,7 @@ Offline sales and synchronization, product returns, GPS and maps, route optimiza
 | BR-07 | Opening customer balances must be entered by an authorized user and represent verified debts from before RouteBook. | Existing customer debts must not be lost when the system is introduced. |
 | BR-08 | Each payment is recorded as a separate transaction linked to its invoice. Full, partial, and multiple payments are supported. The invoice outstanding amount is recalculated after each payment. | Preserve an accurate record of every amount collected and the remaining amount due. |
 | BR-09 | If total recorded payments exceed the corrected invoice amount, preserve all payment records and flag the excess for review. | A correction must not silently delete money already received or change the payment history. |
-| BR-10 | Recorded stock is updated based on the actual quantity delivered and confirmed by the driver. | Stock should reflect goods delivered, not an incorrect quantity entered on an invoice. |
+| BR-10 | A confirmed invoice quantity reduces available stock. If the driver entered the wrong delivered quantity, an authorized supervisor correction changes the invoice quantity and adjusts stock by the same difference. The test deliberately records 20, then corrects it to the 15 bottles delivered. | Keep stock, invoice and cash history consistent while preserving the correction audit. This interpretation is an interim assumption, not distributor approval. |
 
 ## 6. End-to-End MVP Acceptance Test
 
@@ -238,14 +238,16 @@ Offline sales and synchronization, product returns, GPS and maps, route optimiza
 
 ## 7. Open Questions & Assumptions
 
-| Open question / assumption | Why it matters | How the team will resolve it |
+**Decision record — 2026-12-18.** No recorded distributor decision was available for this revision. The entries below record the behavior already implemented as temporary assumptions so the PRD, TDD, tests and code agree. The linked [Notion PRD-Improved model](https://app.notion.com/p/41bf70cb83b2806ba962f1a6eaafd56c) (last updated 2026-11-19) and [User Interviews and Validation Findings](https://app.notion.com/p/417f70cb83b281db9d85d14a70346e67) (last updated 2026-11-14) were checked with their available discussions. The interview page includes a hypothetical 10-to-8 correction scenario but does not record approval of these six operating policies. No distributor decision was available in the records reviewed, and no team member is recorded as having approved them. Confirm each with the distributor before a pilot; revise the PRD, TDD, API and tests together if an answer differs.
+
+| Decision area | Interim assumption retained on 2026-12-18 | State and next step |
 | --- | --- | --- |
-| **Not yet validated.** Can the driver connect during typical shop visits? | The MVP requires online confirmation. | Ask a driver to check connectivity at representative stops and record where confirmation would be delayed. |
-| **Not yet validated.** Who counts stock and cash, and how does the depot investigate a shortage? | The closing summary must support the actual handover. | Observe one end-of-day count with a driver and supervisor and compare it with Section 3. |
-| **Not yet validated.** Who authorizes corrections, and what happens if the revised total is below the payment already received? | The proposed supervisor role and handling of excess payments need field confirmation. | Walk through one partial payment and one overpayment example with the distributor before finalizing the correction rules. |
-| **Not yet validated.** How are existing customer debts verified before entering opening balances? | Incorrect opening balances would affect all future customer account calculations. | Confirm the source of existing debt records and who is authorized to approve them. |
-| **Not yet validated.** Should an excess payment be refunded, retained as customer credit, or applied to a future invoice? | The MVP must identify excess payments without making an unapproved financial decision. | Confirm the distributor's preferred process. For the MVP, flag the excess for supervisor review without automatically refunding or applying it. |
-| **Not yet validated.** Can customers make multiple payments over different visits or days? | Payment history and invoice outstanding amounts must remain accurate over time. | Confirm the expected payment process with the distributor and driver. |
+| BR-10: stock versus delivered quantity | The submitted invoice quantity immediately reduces stock. A supervisor corrects a mistaken quantity to the actual delivered quantity; the correction adjusts invoice and stock together and keeps an audit record. | **Unconfirmed.** No one agreed during this revision. Validate the 20-entered/15-delivered example with the distributor. |
+| Payment on a later visit or day | Collect payment only against an invoice while its original van day is OPEN. Cross-day collection is not supported. | **Unconfirmed.** No one agreed. Confirm whether payment on a later visit is required before changing payment, cash-closing or authorization rules. |
+| Opening debt: verification, approval, collection and mistakes | A supervisor records a pre-RouteBook balance with a source reference and verifies it once before invoices. It becomes read-only after verification. The app does not collect or allocate a payment to opening debt and has no in-app correction path for a verified mistake. | **Unconfirmed.** No one agreed. Confirm source records, approver, collection/allocation and controlled correction procedure. |
+| Excess payment after correction | Preserve the original payment and flag the calculated excess as pending supervisor review. Do not automatically refund it or apply it as customer credit. | **Unconfirmed.** The current MVP implements the review flag only. Distributor must select a final disposition before adding one. |
+| Driver access to customer history | Drivers can read account history only for customers assigned to their OPEN van day; supervisors can review the business account history. | **Unconfirmed.** No one agreed. Validate access with the distributor and a driver before the pilot. |
+| Units, currency and business scope | Product quantities are whole units, money is USD stored in integer cents, and one distributor is served by each deployment. | **Unconfirmed.** No one agreed. Confirm these limits; multi-currency, fractional units and multiple businesses per deployment remain outside this MVP assumption. |
 
 **Final MVP boundary:** RouteBook contains exactly five core features (R1–R5). Customer account history, opening balances, partial and multiple payments, and overpayment handling are supporting requirements within those five features. They do not create a sixth feature.
 

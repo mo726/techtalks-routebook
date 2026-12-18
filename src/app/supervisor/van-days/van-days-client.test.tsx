@@ -1116,8 +1116,12 @@ describe("SupervisorVanDaysClient", () => {
         fireEvent.change(screen.getByLabelText("Active customer"), { target: { value: customerId } });
         fireEvent.click(screen.getByRole("button", { name: "Assign visit" }));
       } else {
-        fireEvent.click(await screen.findByRole("button", { name: "Review and confirm opening" }));
-        fireEvent.click(await screen.findByRole("button", { name: "Confirm and open" }));
+        const reviewButton = await screen.findByRole("button", { name: "Review and confirm opening" });
+        await waitFor(() => expect(reviewButton).toBeEnabled());
+        fireEvent.click(reviewButton);
+        const confirmButton = await screen.findByRole("button", { name: "Confirm and open" });
+        await waitFor(() => expect(confirmButton).toBeEnabled());
+        fireEvent.click(confirmButton);
       }
 
       expect(await screen.findByRole("button", { name: "Retry the same request" })).toBeInTheDocument();
