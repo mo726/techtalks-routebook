@@ -1,6 +1,6 @@
 # Sprint 4 Closeout Report
 
-**Snapshot:** 2026-12-18 (Asia/Beirut)  
+**Snapshot:** 2026-12-18 (Asia/Beirut; Jira status captured before RB-70 merged)
 **Jira sprint:** RB Sprint 4, ID 39  
 **Sprint goal:** Prove the Cedar Market browser journey, deploy the demo and close the quality evidence gaps.
 
@@ -34,7 +34,7 @@ The public demo is [techtalks-routebook-three.vercel.app](https://techtalks-rout
 
 ## Test and CI evidence
 
-See [Sprint 4 test evidence](qa/sprint4-test-evidence.md) for test-file mappings, CI run links and the distinction between merged test code, passing integration jobs and the still-pending live T-03 run. On main commit `984032b`, the integration job passed and the unit/component job failed one van-day recovery test. RB-70 adds a wait for the opening controls to become enabled; the affected component test file passed locally (67 tests). Full pull-request CI is the gate for merging this closeout.
+See [Sprint 4 test evidence](qa/sprint4-test-evidence.md) for test-file mappings, CI run links and the distinction between merged test code, passing integration jobs and the still-pending live T-03 run. On main commit `984032b`, the integration job passed and the unit/component job failed one van-day recovery test. RB-70 adds a wait for the opening controls to become enabled; the affected component test file passed locally (67 tests). Both pull-request checks and integration jobs passed; both jobs also passed on merge commit 3d4adb0.
 
 ## Product decisions
 
@@ -42,4 +42,4 @@ Distributor answers were not available in the Jira/Notion records reviewed for t
 
 ## Closeout decision
 
-This report is ready for team review. Keep RB-68 and RB-69 open until their live checks and required reviews are complete; keep RB-70 open until the team reviews the documentation and records any changes or approval.
+RB-70 meets its Jira Definition of Done: the assumptions are dated and clearly unconfirmed, the PRD/TDD and honest checklist are merged to main with green CI, and this report is ready for team review. Whole-team review and distributor decisions remain pending; follow up on any feedback rather than treating this report as approval. Keep RB-68 and RB-69 open until their outstanding live checks and required reviews are complete.
