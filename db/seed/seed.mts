@@ -21,12 +21,12 @@
  *   NEXT_PUBLIC_SUPABASE_URL   Supabase project URL.
  *   SUPABASE_SERVICE_ROLE_KEY  Used only here, to create the Auth users.
  *                              Never use it in the application runtime.
- *   SEED_STAFF_PASSWORD        Optional. Password for newly created seed
- *                              accounts. A random one is generated and printed
- *                              once when this is not set.
+ *   SEED_STAFF_PASSWORD        Required. Private password for newly created
+ *                              demo accounts. The script never prints it.
+ *   E2E_DEMO_PROJECT_REF       Required Supabase project ref for safety checks.
+ *   E2E_DEMO_CONFIRM           Required explicit disposable-demo confirmation.
  *   SEED_SUPERVISOR_EMAIL / SEED_DRIVER_EMAIL / SEED_VAN_CODE   Optional.
  */
-import { randomBytes } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { Client } from "pg";
 
@@ -120,6 +120,7 @@ async function findAuthUserId(
 async function ensureAuthUser(
   admin: AuthAdmin,
   staff: StaffSeed,
+  password: string,
 ): Promise<SeededStaff> {
   const existingId = await findAuthUserId(admin, staff.email);
   if (existingId) {
@@ -127,9 +128,6 @@ async function ensureAuthUser(
     return { ...staff, id: existingId, password: null };
   }
 
-  const password =
-    process.env.SEED_STAFF_PASSWORD?.trim() ||
-    randomBytes(18).toString("base64url");
   const { data, error } = await admin.createUser({
     email: staff.email,
     password,
@@ -359,8 +357,32 @@ async function main(): Promise<void> {
   const databaseUrl = requireEnv("MIGRATION_DATABASE_URL");
   const supabaseUrl = requireEnv("NEXT_PUBLIC_SUPABASE_URL");
   const serviceRoleKey = requireEnv("SUPABASE_SERVICE_ROLE_KEY");
+  const projectRef = requireEnv("E2E_DEMO_PROJECT_REF");
+  const confirmation = requireEnv("E2E_DEMO_CONFIRM");
+  const staffPassword = requireEnv("SEED_STAFF_PASSWORD");
 
-  log(`Seeding RouteBook synthetic data into ${new URL(databaseUrl).hostname}`);
+  if (confirmation !== "YES-I-UNDERSTAND-DEMO") {
+    throw new Error("Set E2E_DEMO_CONFIRM=YES-I-UNDERSTAND-DEMO only for a disposable DEMO project.");
+  }
+  if (!/^[a-z0-9]{6,24}$/.test(projectRef)) {
+    throw new Error("E2E_DEMO_PROJECT_REF must be the project's Supabase project ref.");
+  }
+
+  const apiUrl = new URL(supabaseUrl);
+  if (apiUrl.hostname !== `${projectRef}.supabase.co`) {
+    throw new Error("E2E_DEMO_PROJECT_REF does not match NEXT_PUBLIC_SUPABASE_URL.");
+  }
+
+  const dbUrl = new URL(databaseUrl);
+  const directDatabaseHost = `db.${projectRef}.supabase.co`;
+  const poolerForProject =
+    dbUrl.hostname.endsWith(".pooler.supabase.com") &&
+    decodeURIComponent(dbUrl.username).endsWith(`.${projectRef}`);
+  if (dbUrl.hostname !== directDatabaseHost && !poolerForProject) {
+    throw new Error("MIGRATION_DATABASE_URL must target the database for E2E_DEMO_PROJECT_REF.");
+  }
+
+  log(`Seeding RouteBook synthetic data into verified demo project ${projectRef}.`);
 
   // Auth calls happen before the database transaction: TDD section 4.3 forbids
   // network calls to Auth inside a database transaction.
@@ -368,8 +390,8 @@ async function main(): Promise<void> {
   const supabase = createClient(supabaseUrl, serviceRoleKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   });
-  const supervisor = await ensureAuthUser(supabase.auth.admin, SEED.supervisor);
-  const driver = await ensureAuthUser(supabase.auth.admin, SEED.driver);
+  const supervisor = await ensureAuthUser(supabase.auth.admin, SEED.supervisor, staffPassword);
+  const driver = await ensureAuthUser(supabase.auth.admin, SEED.driver, staffPassword);
 
   const db = new Client({ connectionString: databaseUrl });
   await db.connect();
@@ -396,12 +418,9 @@ async function main(): Promise<void> {
   for (const staff of [supervisor, driver]) {
     log(
       `  ${staff.role.padEnd(10)} ${staff.email}  ${
-        staff.password ? `password: ${staff.password}` : "(existing account, password unchanged)"
+        staff.password ? "(use private SEED_STAFF_PASSWORD)" : "(existing account, password unchanged)"
       }`,
     );
-  }
-  if (supervisor.password || driver.password) {
-    log("\nPasswords are shown only once. Save them now.");
   }
 }
 

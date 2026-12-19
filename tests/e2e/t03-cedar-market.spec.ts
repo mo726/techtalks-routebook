@@ -4,6 +4,7 @@ const supervisorEmail = process.env.SEED_SUPERVISOR_EMAIL || "seed.supervisor@ex
 const driverEmail = process.env.SEED_DRIVER_EMAIL || "seed.driver@example.com";
 const password = process.env.SEED_STAFF_PASSWORD!;
 const vanCode = process.env.SEED_VAN_CODE?.trim().toUpperCase();
+const origin = process.env.APP_ORIGIN?.trim() || "http://127.0.0.1:3000";
 const reason = "Only 15 bottles were delivered";
 
 if (!vanCode || !vanCode.startsWith("E2E-")) {
@@ -19,17 +20,24 @@ async function signIn(page: Page, email: string) {
 }
 
 async function staffContext(browser: Browser, email: string): Promise<{ context: BrowserContext; page: Page }> {
-  const context = await browser.newContext();
+  const context = await browser.newContext({ baseURL: origin });
   const page = await context.newPage();
   await signIn(page, email);
   return { context, page };
 }
 
 test("T-03: Cedar Market sale, correction replay, and zero-difference close", async ({ browser }) => {
+  const guest = await browser.newPage({ baseURL: origin });
   const supervisor = await staffContext(browser, supervisorEmail);
   const driver = await staffContext(browser, driverEmail);
 
   try {
+    await guest.goto("/supervisor/van-days");
+    await expect(guest).toHaveURL(/\/login(?:\?|$)/);
+    const unauthenticatedVanDays = await guest.context().request.get("/api/van-days");
+    expect(unauthenticatedVanDays.status()).toBe(401);
+    expect(unauthenticatedVanDays.headers()["cache-control"]).toBe("private, no-store");
+
     const manager = supervisor.page;
     await manager.goto("/supervisor/van-days");
     await manager.getByRole("button", { name: new RegExp(vanCode) }).click();
@@ -79,6 +87,7 @@ test("T-03: Cedar Market sale, correction replay, and zero-difference close", as
 
     const detailsResponse = await driver.context.request.get(`/api/invoices/${invoiceId}`);
     expect(detailsResponse.ok()).toBeTruthy();
+    expect(detailsResponse.headers()["cache-control"]).toBe("private, no-store");
     const detailsJson = await detailsResponse.json();
     const invoiceDetails = detailsJson.data;
     expect(invoiceDetails.totals.totalCents).toBe("2000");
@@ -136,6 +145,7 @@ test("T-03: Cedar Market sale, correction replay, and zero-difference close", as
     const customerId = accountHref!.split("/").filter(Boolean).at(-2)!;
     const accountResponse = await supervisor.context.request.get(`/api/customers/${customerId}/account`);
     expect(accountResponse.ok()).toBeTruthy();
+    expect(accountResponse.headers()["cache-control"]).toBe("private, no-store");
     const accountData = (await accountResponse.json()).data;
     expect(accountData.invoices).toHaveLength(1);
     expect(accountData.invoices[0].id).toBe(invoiceId);
@@ -157,7 +167,13 @@ test("T-03: Cedar Market sale, correction replay, and zero-difference close", as
     await expect(manager.getByRole("heading", { name: "Closing confirmed" })).toBeVisible();
     await expect(manager.getByText(/Balanced: 85 expected, 85 counted/)).toBeVisible();
     await expect(manager.getByText(/Balanced: \$15\.00 expected, \$15\.00 counted/)).toBeVisible();
+
+    await manager.getByRole("button", { name: "Sign out" }).click();
+    await expect(manager).toHaveURL(/\/login\?notice=signed-out$/);
+    await driverPage.getByRole("button", { name: "Sign out" }).click();
+    await expect(driverPage).toHaveURL(/\/login\?notice=signed-out$/);
   } finally {
+    await guest.close();
     await driver.context.close();
     await supervisor.context.close();
   }

@@ -5,8 +5,9 @@
   --workspace-navy: #182335;
   --workspace-navy-light: #223149;
   --workspace-navy-border: #2b3c57;
-  --workspace-coral: #e15546;
-  --workspace-coral-hover: #c84335;
+  --workspace-coral: #bd3b2e;
+  --workspace-coral-hover: #a93429;
+  --workspace-coral-bright: #e15546;
   --workspace-peach: #eeaf9d;
   --workspace-peach-soft: #fcece7;
   --workspace-cream: #eae4cc;
@@ -37,11 +38,11 @@
   --color-blue-300: #eeaf9d;
   --color-blue-400: #e87868;
   --color-blue-500: #e15546;
-  --color-blue-600: #d64e40;
-  --color-blue-700: #e15546;
-  --color-blue-800: #c84335;
-  --color-blue-900: #9e332a;
-  --color-blue-950: #70231f;
+  --color-blue-600: #bd3b2e;
+  --color-blue-700: #bd3b2e;
+  --color-blue-800: #a93429;
+  --color-blue-900: #862c25;
+  --color-blue-950: #64221d;
 }
 
 * {
