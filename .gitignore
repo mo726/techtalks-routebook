@@ -7,3 +7,4 @@ coverage/
 # Environment variables
 .env*
 !.env.example
+.vercel
