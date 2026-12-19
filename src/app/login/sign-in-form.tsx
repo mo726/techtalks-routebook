@@ -4,6 +4,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { Alert, Button, Input } from "@/components/ui";
 
+const SESSION_CHECK_TIMEOUT_MS = 5_000;
+
 const signInErrorMessages: Record<string, string> = {
   INVALID_CREDENTIALS: "Email or password is incorrect.",
   INVALID_CREDENTIALS_FORMAT: "Enter a valid email address and your password.",
@@ -33,7 +35,7 @@ export function SignInForm({ notice = null }: SignInFormProps) {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [isReady, setIsReady] = useState(false);
+  const [isCheckingSession, setIsCheckingSession] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [failedAttempts, setFailedAttempts] = useState(0);
 
@@ -45,25 +47,34 @@ export function SignInForm({ notice = null }: SignInFormProps) {
 
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(
+      () => controller.abort(),
+      SESSION_CHECK_TIMEOUT_MS,
+    );
 
     async function redirectExistingSession() {
       try {
-        const existingSession = await fetch("/api/me", { cache: "no-store" });
+        const existingSession = await fetch("/api/me", {
+          cache: "no-store",
+          signal: controller.signal,
+        });
         if (existingSession.ok) {
           router.replace("/");
-          return;
         }
       } catch {
         // The form stays usable if the session check cannot complete.
-      }
-      if (active) {
-        setIsReady(true);
+      } finally {
+        window.clearTimeout(timeoutId);
+        if (active) setIsCheckingSession(false);
       }
     }
 
     void redirectExistingSession();
     return () => {
       active = false;
+      window.clearTimeout(timeoutId);
+      controller.abort();
     };
   }, [router]);
 
@@ -119,6 +130,11 @@ export function SignInForm({ notice = null }: SignInFormProps) {
 
   return (
     <form className="mt-7 space-y-5" onSubmit={handleSubmit}>
+      {isCheckingSession ? (
+        <p className="text-sm text-slate-600" role="status">
+          Checking for an active session...
+        </p>
+      ) : null}
       {notice === "signed-out" && !errorMessage ? (
         <Alert variant="success">You have been signed out.</Alert>
       ) : null}
@@ -161,7 +177,6 @@ export function SignInForm({ notice = null }: SignInFormProps) {
       {errorMessage ? <Alert variant="error">{errorMessage}</Alert> : null}
       <Button
         className="w-full"
-        disabled={!isReady}
         loading={isSubmitting}
         type="submit"
       >

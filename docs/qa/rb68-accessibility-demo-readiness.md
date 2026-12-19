@@ -23,7 +23,7 @@ coral remains available for decorative use only.
 
 | Screen / flow | Automated evidence | Manual 360px, 200% zoom, keyboard, screen reader, and Lighthouse |
 |---|---|---|
-| Sign-in `/login` | Sign-in form tests cover labels, errors, focus recovery, and authentication request behavior. | Local Chromium check at 360px and 640px (the latter is a reflow proxy for a 200% 1280px viewport, not an actual browser zoom session): no horizontal page overflow. Axe-core found 23 passing rules, zero violations and zero incomplete checks on /login. Tab moves from Email to Password with a visible 2px focus ring and coral border. The deployed production /login still reports a serious color-contrast violation on .workspace-kicker because the local palette fix is not deployed yet. Signed-out and session-expired notices also passed axe with zero violations (32 passing rules each). Other pages and screen-reader checks remain pending. |
+| Sign-in `/login` | Sign-in form tests cover labels, errors, focus recovery, and authentication request behavior. The follow-up session-check tests confirm that sign-in stays available while `/api/me` is pending and that the probe is aborted after five seconds. | Local Chromium check at 360px and 640px (the latter is a reflow proxy for a 200% 1280px viewport, not an actual browser zoom session): no horizontal page overflow. Axe-core found 23 passing rules, zero violations and zero incomplete checks on `/login`. Tab moves from Email to Password with a visible 2px focus ring and coral border. After PR #37 deployed, production `/login` also passed axe with 23 rules and zero violations; the signed-out notice passed with 32 rules and zero violations. A production session-expired check then found that a pending `/api/me` request could leave the submit button disabled for more than 15 seconds, causing a serious contrast violation. The local follow-up fix keeps the button enabled, announces the check as a status, and times out the request after five seconds; a local delayed-request check passed axe with zero violations. Production recheck of this follow-up is pending deployment. Other pages and screen-reader checks remain pending. |
 | Shared shell and both role overviews `/` | Navigation tests cover role-limited links, current-page state, mobile menu, Escape, and unsaved-change protection. | Not completed in this pass. |
 | Supervisor customers, products, create forms, van days, reconciliation, and invoices | Existing component tests cover form validation, operation states, announcements, and navigation guards. | Not completed in this pass. |
 | Driver visits, stock, and invoices | Existing component tests cover workflows, loading/error states, and route behavior. | Not completed in this pass. |
@@ -58,9 +58,10 @@ seed output shows the intended demo project ref and the expected `PREPARING` bas
 
 ## Automated quality checks
 
-On 19 Dec 2026, the current local working tree passed npm run lint,
-npm run typecheck, and npm test (72 test files, 1,042 tests). These checks
-do not include the gated Playwright T-03 flow or a live demo rehearsal.
+On 19 Dec 2026, the follow-up working tree passed `npm run lint`,
+`npm run typecheck`, and `npm test` (72 test files, 1,044 tests). The
+sign-in form tests also passed independently (10 tests). These checks do not
+include the gated Playwright T-03 flow or a live demo rehearsal.
 
 ## Demo script and rehearsal
 
